@@ -4,19 +4,33 @@ import { db } from "../firebase";
 import { collection, onSnapshot } from "firebase/firestore";
 import {
   Package,
-  Coins,
   AlertCircle,
   Banknote,
   ArrowRight,
-  Layers,
+  Gift,
 } from "lucide-react";
 
-// Pencocokan gambar otomatis berdasarkan nama produk
-const getProductImage = (nama = "") => {
-  const lower = nama.toLowerCase();
+// Pencocokan gambar otomatis berdasarkan nama/kode produk (termasuk override image_url)
+const getProductImage = (product) => {
+  if (!product) return null;
+  if (typeof product === "object" && product.image_url && product.image_url.trim()) {
+    return product.image_url.trim();
+  }
+
+  const nama = typeof product === "string" ? product : product.nama || "";
+  const kode = typeof product === "object" ? product.kode || "" : "";
+  const lower = `${nama} ${kode}`.toLowerCase();
+
+  // Gambar Rokok
   if (lower.includes("altus")) return "/images/altus-white.jpg";
   if (lower.includes("fortan")) return "/images/fortan-gold.jpg";
   if (lower.includes("tani") || lower.includes("madjoe")) return "/images/tani-madjoe.jpg";
+
+  // Gambar Spuit & Konektor
+  if (lower.includes("spuit") || lower.includes("spoit")) return "/images/spuit.jpg";
+  if (lower.includes("konektor") && lower.includes("kayu")) return "/images/konektor-kayu.jpg";
+  if (lower.includes("konektor") && lower.includes("tanduk")) return "/images/konektor-tanduk.png";
+
   return null;
 };
 
@@ -48,32 +62,27 @@ export default function Dashboard() {
     };
   }, []);
 
-  // 1. Hitung Metrik Utama
-  const totalNilaiStok = products.reduce(
-    (sum, p) => sum + (p.stok_saat_ini || 0) * (p.harga_asli || 0),
-    0
-  );
-  // Wajib bayar ke toko (harga asli dari barang yang terjual)
+  // 1. Hitung Metrik Utama (mengecualikan transaksi barang keluar gratis)
   const totalWajibSetor = sales.reduce(
-    (sum, s) => sum + (s.total_harga_asli || 0),
+    (sum, s) => (s.is_gratis ? sum : sum + (Number(s.total_harga_asli) || 0)),
     0
   );
   const totalSudahDisetor = deposits.reduce(
-    (sum, d) => sum + (d.nominal || 0),
+    (sum, d) => sum + (Number(d.nominal) || 0),
     0
   );
   const sisaWajibSetor = Math.max(0, totalWajibSetor - totalSudahDisetor);
 
   const totalPiutang = sales
-    .filter((s) => s.status !== "Lunas")
-    .reduce((sum, s) => sum + (s.sisa_utang || 0), 0);
+    .filter((s) => !s.is_gratis && s.status !== "Lunas")
+    .reduce((sum, s) => sum + (Number(s.sisa_utang) || 0), 0);
 
   // 2. Hitung Keluar/Terjual & Total Masuk per Produk
   const productStats = useMemo(() => {
     const soldMap = {};
     sales.forEach((s) => {
       (s.items || []).forEach((it) => {
-        soldMap[it.product_id] = (soldMap[it.product_id] || 0) + (it.qty || 0);
+        soldMap[it.product_id] = (soldMap[it.product_id] || 0) + (Number(it.qty) || 0);
       });
     });
 
@@ -81,35 +90,17 @@ export default function Dashboard() {
     logs
       .filter((l) => l.tipe === "masuk")
       .forEach((l) => {
-        inMap[l.product_id] = (inMap[l.product_id] || 0) + (l.qty || 0);
+        inMap[l.product_id] = (inMap[l.product_id] || 0) + (Number(l.qty) || 0);
       });
 
-    return products.map((p) => {
-      const terjual = soldMap[p.id] || 0;
-      const totalMasuk = inMap[p.id] || terjual + (p.stok_saat_ini || 0);
-      return { ...p, terjual, totalMasuk };
-    });
+    return [...products]
+      .sort((a, b) => (a.kode || "").localeCompare(b.kode || ""))
+      .map((p) => {
+        const terjual = soldMap[p.id] || 0;
+        const totalMasuk = inMap[p.id] || terjual + (Number(p.stok_saat_ini) || 0);
+        return { ...p, terjual, totalMasuk };
+      });
   }, [products, sales, logs]);
-
-  // 3. Ringkasan Penyetoran per Urutan Stok (Stok 1, Stok 2, dst.)
-  const batchSummary = useMemo(() => {
-    const map = {};
-    logs
-      .filter((l) => l.tipe === "masuk")
-      .forEach((l) => {
-        const label = l.batch_label || "Stok 1";
-        if (!map[label]) map[label] = { label, nilaiMasuk: 0, disetor: 0, tanggal: l.tanggal };
-        map[label].nilaiMasuk += (l.qty || 0) * (l.harga_asli_snapshot || 0);
-      });
-
-    deposits.forEach((d) => {
-      const label = d.batch_label || "Stok 1";
-      if (!map[label]) map[label] = { label, nilaiMasuk: 0, disetor: 0, tanggal: d.tanggal };
-      map[label].disetor += d.nominal || 0;
-    });
-
-    return Object.values(map).sort((a, b) => a.label.localeCompare(b.label));
-  }, [logs, deposits]);
 
   return (
     <div className="space-y-6 pb-20">
@@ -163,13 +154,15 @@ export default function Dashboard() {
         </h2>
         <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-4">
           {productStats.map((p) => {
-            const imgSrc = getProductImage(p.nama);
+            const imgSrc = getProductImage(p);
+            const isGratis = Boolean(p.is_gratis || (Number(p.harga_asli) || 0) === 0);
+
             return (
               <div
                 key={p.id}
                 className="bg-white rounded-xl border border-slate-200 overflow-hidden shadow-sm flex flex-col"
               >
-                <div className="h-28 bg-slate-100 flex items-center justify-center overflow-hidden">
+                <div className="h-28 bg-slate-100 flex items-center justify-center overflow-hidden relative">
                   {imgSrc ? (
                     <img
                       src={imgSrc}
@@ -178,6 +171,11 @@ export default function Dashboard() {
                     />
                   ) : (
                     <Package size={36} className="text-slate-400" />
+                  )}
+                  {isGratis && (
+                    <span className="absolute top-2 right-2 text-[10px] px-2 py-0.5 rounded-full bg-purple-600/90 text-white font-medium inline-flex items-center gap-1 shadow-sm">
+                      <Gift size={10} /> Gratis
+                    </span>
                   )}
                 </div>
                 <div className="p-3 flex-1 flex flex-col justify-between space-y-2">

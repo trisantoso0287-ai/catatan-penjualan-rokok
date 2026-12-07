@@ -1,5 +1,5 @@
-import React from "react";
-import { NavLink, Outlet, useNavigate } from "react-router-dom";
+import React, { useState, useRef, useEffect } from "react";
+import { NavLink, Outlet, useNavigate, useLocation } from "react-router-dom";
 import { signOut } from "firebase/auth";
 import { auth } from "../firebase";
 import {
@@ -12,6 +12,7 @@ import {
   Archive,
   LogOut,
   LogIn,
+  MoreVertical,
 } from "lucide-react";
 
 const MENU_ITEMS = [
@@ -26,13 +27,40 @@ const MENU_ITEMS = [
 
 export default function Layout({ user }) {
   const navigate = useNavigate();
+  const location = useLocation();
   const isAdmin = Boolean(user);
+
+  const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+  const dropdownRef = useRef(null);
 
   const visibleMenus = isAdmin
     ? MENU_ITEMS
     : MENU_ITEMS.filter((m) => m.path !== "/arsip");
 
+  const activeMenuLabel =
+    visibleMenus.find((m) => m.path === location.pathname)?.label || "Karangdaleman";
+
+  useEffect(() => {
+    setMobileMenuOpen(false);
+  }, [location.pathname]);
+
+  useEffect(() => {
+    const handleClickOutside = (event) => {
+      if (dropdownRef.current && !dropdownRef.current.contains(event.target)) {
+        setMobileMenuOpen(false);
+      }
+    };
+
+    if (mobileMenuOpen) {
+      document.addEventListener("mousedown", handleClickOutside);
+    }
+    return () => {
+      document.removeEventListener("mousedown", handleClickOutside);
+    };
+  }, [mobileMenuOpen]);
+
   const handleLogout = () => {
+    setMobileMenuOpen(false);
     if (window.confirm("Keluar dari mode Admin D'Magnus?")) {
       signOut(auth);
     }
@@ -48,7 +76,7 @@ export default function Layout({ user }) {
             <p className="text-xs text-emerald-400">Karangdaleman</p>
           </div>
           <nav className="space-y-1">
-            {MENU_ITEMS.map(({ path, label, icon: Icon }) => (
+            {visibleMenus.map(({ path, label, icon: Icon }) => (
               <NavLink
                 key={path}
                 to={path}
@@ -87,52 +115,87 @@ export default function Layout({ user }) {
         )}
       </aside>
 
-      {/* Header Mobile */}
-      <header className="md:hidden bg-slate-900 text-white px-4 py-3 flex items-center justify-between sticky top-0 z-30">
+      {/* Header Mobile (Semua menu berada di Titik Tiga kanan atas) */}
+      <header className="md:hidden bg-slate-900 text-white px-4 py-3 flex items-center justify-between sticky top-0 z-30 shadow-sm">
         <div>
           <h1 className="font-bold text-base leading-tight">D'Magnus</h1>
-          <p className="text-[11px] text-emerald-400">Karangdaleman</p>
+          <p className="text-[11px] text-emerald-400">
+            Karangdaleman • {activeMenuLabel}
+          </p>
         </div>
-        {isAdmin ? (
+
+        <div className="relative" ref={dropdownRef}>
           <button
-            onClick={handleLogout}
-            className="text-xs bg-slate-800 text-red-300 px-3 py-1.5 rounded-lg flex items-center gap-1"
+            type="button"
+            onClick={() => setMobileMenuOpen((prev) => !prev)}
+            aria-label="Menu navigasi"
+            className={`p-2 rounded-lg transition ${
+              mobileMenuOpen
+                ? "bg-slate-800 text-emerald-400"
+                : "text-slate-200 hover:bg-slate-800"
+            }`}
           >
-            <LogOut size={14} /> Keluar
+            <MoreVertical size={20} />
           </button>
-        ) : (
-          <button
-            onClick={() => navigate("/login")}
-            className="text-xs bg-emerald-600 text-white px-3 py-1.5 rounded-lg flex items-center gap-1 font-medium"
-          >
-            <LogIn size={14} /> Login
-          </button>
-        )}
+
+          {mobileMenuOpen && (
+            <div className="absolute right-0 mt-2 w-56 bg-white rounded-xl shadow-xl border border-slate-200 py-1.5 text-slate-700 z-50 max-h-[85vh] overflow-y-auto">
+              <div className="px-4 py-1.5 text-[10px] font-bold uppercase tracking-wider text-slate-400">
+                Menu Navigasi
+              </div>
+
+              {visibleMenus.map(({ path, label, icon: Icon }) => (
+                <NavLink
+                  key={path}
+                  to={path}
+                  end={path === "/"}
+                  onClick={() => setMobileMenuOpen(false)}
+                  className={({ isActive }) =>
+                    `flex items-center gap-3 px-4 py-2.5 text-sm font-medium transition ${
+                      isActive
+                        ? "bg-emerald-50 text-emerald-700 font-semibold"
+                        : "text-slate-700 hover:bg-slate-50"
+                    }`
+                  }
+                >
+                  <Icon size={17} />
+                  <span>{label}</span>
+                </NavLink>
+              ))}
+
+              <div className="my-1.5 border-t border-slate-100" />
+
+              {isAdmin ? (
+                <button
+                  type="button"
+                  onClick={handleLogout}
+                  className="w-full flex items-center gap-3 px-4 py-2.5 text-sm font-medium text-red-600 hover:bg-red-50 transition text-left"
+                >
+                  <LogOut size={17} />
+                  <span>Keluar (Admin)</span>
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setMobileMenuOpen(false);
+                    navigate("/login");
+                  }}
+                  className="w-full flex items-center gap-3 px-4 py-2.5 text-sm font-medium text-emerald-700 hover:bg-emerald-50 transition text-left"
+                >
+                  <LogIn size={17} />
+                  <span>Login Admin</span>
+                </button>
+              )}
+            </div>
+          )}
+        </div>
       </header>
 
       {/* Konten Utama */}
       <main className="flex-1 p-4 md:p-6 max-w-6xl w-full mx-auto">
         <Outlet context={{ isAdmin }} />
       </main>
-
-      {/* Bottom Nav Mobile (scrollable horizontal agar 7 menu muat rapi) */}
-      <nav className="md:hidden fixed bottom-0 left-0 right-0 bg-white border-t border-slate-200 flex overflow-x-auto z-30">
-        {MENU_ITEMS.map(({ path, label, icon: Icon }) => (
-          <NavLink
-            key={path}
-            to={path}
-            end={path === "/"}
-            className={({ isActive }) =>
-              `flex-1 min-w-[68px] flex flex-col items-center justify-center py-2 text-[11px] font-medium ${
-                isActive ? "text-emerald-600" : "text-slate-500"
-              }`
-            }
-          >
-            <Icon size={18} className="mb-0.5" />
-            <span>{label}</span>
-          </NavLink>
-        ))}
-      </nav>
     </div>
   );
 }
