@@ -1,971 +1,489 @@
-import React, { useState, useEffect, useMemo } from "react";
+import React, { useEffect, useState, useRef, useMemo } from "react";
 import { useOutletContext } from "react-router-dom";
 import { db } from "../firebase";
-import {
-  collection,
-  onSnapshot,
-  addDoc,
-  doc,
-  updateDoc,
-  setDoc,
-  runTransaction,
-  serverTimestamp,
-  query,
-  orderBy,
-  where,
-  getDocs,
-  writeBatch,
-} from "firebase/firestore";
-import { Plus, PackagePlus, Calendar, Pencil, Trash2, X, Gift, Banknote } from "lucide-react";
+import { collection, onSnapshot } from "firebase/firestore";
+import { toJpeg } from "html-to-image";
+import { ImageDown, Printer, FileText, Wallet, Gift, Users } from "lucide-react";
 
-const DEFAULT_KATEGORI = ["Rokok", "Konektor", "Spoit", "Lainnya"];
-
-const NAMA_BULAN_ID = [
-  "Januari",
-  "Februari",
-  "Maret",
-  "April",
-  "Mei",
-  "Juni",
-  "Juli",
-  "Agustus",
-  "September",
-  "Oktober",
-  "November",
-  "Desember",
-];
-
-const todayStr = () => new Date().toISOString().split("T")[0];
-
-// Helper format tanggal YYYY-MM-DD -> "7 Desember 2026"
-const formatTanggalID = (dateStr) => {
-  if (!dateStr || typeof dateStr !== "string") return dateStr || "Tanpa Tanggal";
-  const parts = dateStr.split("-");
-  if (parts.length !== 3) return dateStr;
-  const [year, month, day] = parts;
-  const monthIdx = parseInt(month, 10) - 1;
-  const dayNum = parseInt(day, 10);
-  if (isNaN(monthIdx) || monthIdx < 0 || monthIdx > 11 || isNaN(dayNum)) return dateStr;
-  return `${dayNum} ${NAMA_BULAN_ID[monthIdx]} ${year}`;
-};
-
-export default function Stok() {
+export default function Laporan() {
   const { isAdmin } = useOutletContext();
   const [products, setProducts] = useState([]);
-  const [logs, setLogs] = useState([]);
-  const [categories, setCategories] = useState(DEFAULT_KATEGORI);
-  const [loading, setLoading] = useState(true);
-
-  // Filter dropdown tanggal riwayat stok ("all" atau YYYY-MM-DD)
-  const [selectedLogDate, setSelectedLogDate] = useState("all");
-
-  const [showAddModal, setShowAddModal] = useState(false);
-  const [newProd, setNewProd] = useState({
-    kode: "",
-    nama: "",
-    kategori: "Rokok",
-    satuan: "Slop",
-    is_gratis: false,
-    harga_asli: "",
-    stok_awal: "",
-    tanggal: todayStr(),
-    batch_mode: "auto",
-    batch_label: "Stok 1",
-  });
-
-  const [editProd, setEditProd] = useState(null);
-  const [selectedProd, setSelectedProd] = useState(null);
-  const [adjForm, setAdjForm] = useState({
-    tipe: "masuk",
-    is_gratis: false,
-    qty: "",
-    tanggal: todayStr(),
-    batch_mode: "auto",
-    batch_label: "Stok 1",
-    catatan: "",
-  });
+  const [sales, setSales] = useState([]);
+  const [deposits, setDeposits] = useState([]);
+  const [stockLogs, setStockLogs] = useState([]);
+  const [tab, setTab] = useState("distributor"); // distributor | utang
+  const reportRef = useRef(null);
 
   useEffect(() => {
-    const qProd = query(collection(db, "products"), orderBy("kode", "asc"));
-    const unsubProd = onSnapshot(qProd, (snap) => {
-      setProducts(snap.docs.map((d) => ({ id: d.id, ...d.data() })));
-      setLoading(false);
-    });
-
-    const qLogs = query(collection(db, "stock_logs"), orderBy("tanggal", "desc"));
-    const unsubLogs = onSnapshot(qLogs, (snap) => {
-      setLogs(snap.docs.slice(0, 150).map((d) => ({ id: d.id, ...d.data() })));
-    });
-
-    const unsubCat = onSnapshot(doc(db, "settings", "categories"), (snap) => {
-      if (snap.exists() && Array.isArray(snap.data().list)) {
-        setCategories(Array.from(new Set([...DEFAULT_KATEGORI, ...snap.data().list])));
-      }
-    });
-
+    const u1 = onSnapshot(collection(db, "products"), (s) =>
+      setProducts(s.docs.map((d) => ({ id: d.id, ...d.data() })))
+    );
+    const u2 = onSnapshot(collection(db, "sales"), (s) =>
+      setSales(s.docs.map((d) => ({ id: d.id, ...d.data() })))
+    );
+    const u3 = onSnapshot(collection(db, "deposits"), (s) =>
+      setDeposits(s.docs.map((d) => ({ id: d.id, ...d.data() })))
+    );
+    const u4 = onSnapshot(collection(db, "stock_logs"), (s) =>
+      setStockLogs(s.docs.map((d) => ({ id: d.id, ...d.data() })))
+    );
     return () => {
-      unsubProd();
-      unsubLogs();
-      unsubCat();
+      u1();
+      u2();
+      u3();
+      u4();
     };
   }, []);
 
-  // Daftar gelombang stok masuk yang sudah ada untuk produk tertentu (untuk dropdown Update Stok)
-  const selectedProdBatches = useMemo(() => {
-    if (!selectedProd) return [];
-    const prodMasukLogs = logs.filter(
-      (l) => l.product_id === selectedProd.id && l.tipe === "masuk"
+  // Rekap Stok Awal, Terjual, Keluar Gratis, dan Sisa Stok per Produk
+  const allProductSummary = useMemo(() => {
+    const sortedProducts = [...products].sort((a, b) =>
+      (a.kode || "").localeCompare(b.kode || "")
     );
 
-    const map = new Map();
-    prodMasukLogs.forEach((l) => {
-      const label = (l.batch_label || "Stok 1").trim();
-      const tgl = l.tanggal || "";
-      const key = `${label}__${tgl}`;
-      if (!map.has(key)) {
-        map.set(key, {
-          key,
-          batch_label: label,
-          tanggal: tgl,
+    return sortedProducts.map((p) => {
+      const isFreeProd = Boolean(p.is_gratis || (Number(p.harga_asli) || 0) === 0);
+      const hargaAsli = isFreeProd ? 0 : Number(p.harga_asli) || 0;
+
+      let qtyTerjual = 0;
+      let totalHargaAsli = 0;
+      let qtyKeluarGratisFromSales = 0;
+
+      sales.forEach((s) => {
+        const isGratisTx = Boolean(s.is_gratis);
+        (s.items || []).forEach((it) => {
+          if (it.product_id === p.id) {
+            const qty = Number(it.qty) || 0;
+            if (isGratisTx) {
+              qtyKeluarGratisFromSales += qty;
+            } else {
+              qtyTerjual += qty;
+              totalHargaAsli += Number(it.subtotal_asli) || qty * hargaAsli;
+            }
+          }
+        });
+      });
+
+      let totalMasukLogs = 0;
+      let qtyKeluarManualLogs = 0;
+      let qtyReturRusakLogs = 0;
+
+      stockLogs.forEach((log) => {
+        if (log.product_id !== p.id) return;
+        const qty = Number(log.qty) || 0;
+        if (log.tipe === "masuk") {
+          totalMasukLogs += qty;
+        } else if (log.tipe === "sampel") {
+          if (!log.sale_id) {
+            qtyKeluarManualLogs += qty;
+          }
+        } else if (log.tipe === "retur" || log.tipe === "rusak") {
+          qtyReturRusakLogs += qty;
+        }
+      });
+
+      const qtyKeluarGratis = qtyKeluarGratisFromSales + qtyKeluarManualLogs;
+      const sisaStok = Number(p.stok_saat_ini) || 0;
+
+      const stokAwal =
+        totalMasukLogs > 0
+          ? totalMasukLogs
+          : sisaStok + qtyTerjual + qtyKeluarGratis + qtyReturRusakLogs;
+
+      return {
+        ...p,
+        isFreeProd,
+        harga_asli: hargaAsli,
+        stokAwal,
+        qtyTerjual,
+        qtyKeluarGratis,
+        totalHargaAsli,
+        nilaiSisaStok: sisaStok * hargaAsli,
+      };
+    });
+  }, [products, sales, stockLogs]);
+
+  // Pisahkan produk berbayar (memiliki nilai penjualan) vs produk gratis
+  const paidSummary = useMemo(
+    () => allProductSummary.filter((p) => !p.isFreeProd),
+    [allProductSummary]
+  );
+
+  const freeSummary = useMemo(
+    () => allProductSummary.filter((p) => p.isFreeProd),
+    [allProductSummary]
+  );
+
+  // Daftar Penerima Barang Gratis (dari transaksi Barang Keluar + log sampel manual)
+  const daftarPenerimaGratis = useMemo(() => {
+    const rows = [];
+
+    sales
+      .filter((s) => Boolean(s.is_gratis))
+      .forEach((s) => {
+        const itemList = (s.items || []).map(
+          (i) => `${i.kode} - ${i.nama} (${i.qty} ${i.satuan || ""})`.trim()
+        );
+        const totalQty = (s.items || []).reduce((acc, i) => acc + (Number(i.qty) || 0), 0);
+        rows.push({
+          id: `sale_${s.id}`,
+          tanggal: s.tanggal_jual || "-",
+          penerima: s.nama_pembeli || "Tanpa Nama",
+          keterangan: s.keterangan_gratis || "Barang Keluar Gratis",
+          barangText: itemList.join(", "),
+          totalQty,
+        });
+      });
+
+    stockLogs
+      .filter((l) => l.tipe === "sampel" && !l.sale_id)
+      .forEach((l) => {
+        rows.push({
+          id: `log_${l.id}`,
+          tanggal: l.tanggal || "-",
+          penerima: l.catatan && l.catatan !== "-" ? l.catatan : "Sampel / Promosi",
+          keterangan: l.batch_label || "Sampel Stok",
+          barangText: `${l.kode} - ${l.nama} (${l.qty})`,
           totalQty: Number(l.qty) || 0,
-          is_gratis: Boolean(l.is_gratis || (l.harga_asli_snapshot ?? 1) === 0),
         });
-      } else {
-        const existing = map.get(key);
-        existing.totalQty += Number(l.qty) || 0;
-      }
-    });
-
-    return Array.from(map.values());
-  }, [logs, selectedProd]);
-
-  // Daftar gelombang stok global (untuk referensi dropdown saat Tambah Produk Baru)
-  const globalBatches = useMemo(() => {
-    const masukLogs = logs.filter((l) => l.tipe === "masuk");
-    const map = new Map();
-    masukLogs.forEach((l) => {
-      const label = (l.batch_label || "Stok 1").trim();
-      const tgl = l.tanggal || "";
-      const key = `${label}__${tgl}`;
-      if (!map.has(key)) {
-        map.set(key, {
-          key,
-          batch_label: label,
-          tanggal: tgl,
-        });
-      }
-    });
-    return Array.from(map.values());
-  }, [logs]);
-
-  // Hitung nomor batch berikutnya untuk produk yang sedang dipilih
-  const nextBatchNumberForSelected = useMemo(() => {
-    if (selectedProdBatches.length === 0) return 1;
-    let maxNum = 0;
-    selectedProdBatches.forEach((b) => {
-      const match = b.batch_label.match(/(\d+)/);
-      if (match) {
-        const num = parseInt(match[1], 10);
-        if (num > maxNum) maxNum = num;
-      }
-    });
-    return maxNum > 0 ? maxNum + 1 : selectedProdBatches.length + 1;
-  }, [selectedProdBatches]);
-
-  const handleAddCategory = async (targetForm = "new") => {
-    const input = window.prompt("Masukkan nama kategori baru:");
-    if (!input || !input.trim()) return;
-    const trimmed = input.trim();
-
-    const updated = Array.from(new Set([...categories, trimmed]));
-    setCategories(updated);
-    await setDoc(doc(db, "settings", "categories"), { list: updated }, { merge: true });
-
-    if (targetForm === "new") setNewProd((prev) => ({ ...prev, kategori: trimmed }));
-    else if (targetForm === "edit" && editProd) setEditProd((prev) => ({ ...prev, kategori: trimmed }));
-  };
-
-  const openAddModal = () => {
-    const defaultDate = todayStr();
-    setNewProd({
-      kode: "",
-      nama: "",
-      kategori: "Rokok",
-      satuan: "Slop",
-      is_gratis: false,
-      harga_asli: "",
-      stok_awal: "",
-      tanggal: defaultDate,
-      batch_mode: "auto",
-      batch_label: "Stok 1",
-    });
-    setShowAddModal(true);
-  };
-
-  const handleAddProduct = async (e) => {
-    e.preventDefault();
-    const isGratis = Boolean(newProd.is_gratis);
-    const harga = isGratis ? 0 : Number(newProd.harga_asli) || 0;
-    const stokAwal = Number(newProd.stok_awal) || 0;
-    const finalBatchLabel = newProd.batch_label.trim() || "Stok 1";
-    const tglFormatted = formatTanggalID(newProd.tanggal);
-
-    const docRef = await addDoc(collection(db, "products"), {
-      kode: newProd.kode.trim().toUpperCase(),
-      nama: newProd.nama.trim(),
-      kategori: newProd.kategori,
-      satuan: newProd.satuan.trim(),
-      is_gratis: isGratis,
-      harga_asli: harga,
-      stok_saat_ini: stokAwal,
-      updated_at: serverTimestamp(),
-    });
-
-    if (stokAwal > 0) {
-      await addDoc(collection(db, "stock_logs"), {
-        product_id: docRef.id,
-        kode: newProd.kode.trim().toUpperCase(),
-        nama: newProd.nama.trim(),
-        tipe: "masuk",
-        is_gratis: isGratis,
-        qty: stokAwal,
-        harga_asli_snapshot: harga,
-        tanggal: newProd.tanggal,
-        batch_label: finalBatchLabel,
-        catatan: isGratis
-          ? `Stok awal produk baru (Gratis / Bonus) • ${finalBatchLabel} (${tglFormatted})`
-          : `Stok awal produk baru • ${finalBatchLabel} (${tglFormatted})`,
-        created_at: serverTimestamp(),
       });
-    }
 
-    setShowAddModal(false);
-  };
+    return rows.sort((a, b) => (b.tanggal || "").localeCompare(a.tanggal || ""));
+  }, [sales, stockLogs]);
 
-  const handleUpdateProduct = async (e) => {
-    e.preventDefault();
-    if (!editProd) return;
-    const isGratis = Boolean(editProd.is_gratis);
-    const harga = isGratis ? 0 : Number(editProd.harga_asli) || 0;
+  const totalWajibSetor = sales.reduce(
+    (sum, s) => (s.is_gratis ? sum : sum + (Number(s.total_harga_asli) || 0)),
+    0
+  );
+  const totalSudahDisetor = deposits.reduce((sum, d) => sum + (Number(d.nominal) || 0), 0);
+  const sisaSetor = Math.max(0, totalWajibSetor - totalSudahDisetor);
+  const totalNilaiSisaStok = paidSummary.reduce((sum, p) => sum + p.nilaiSisaStok, 0);
 
-    await updateDoc(doc(db, "products", editProd.id), {
-      kode: editProd.kode.trim().toUpperCase(),
-      nama: editProd.nama.trim(),
-      kategori: editProd.kategori,
-      satuan: editProd.satuan.trim(),
-      is_gratis: isGratis,
-      harga_asli: harga,
-      updated_at: serverTimestamp(),
-    });
-    setEditProd(null);
-  };
+  const daftarUtang = sales.filter((s) => !s.is_gratis && s.status !== "Lunas");
+  const totalPiutang = daftarUtang.reduce((sum, s) => sum + (Number(s.sisa_utang) || 0), 0);
 
-  const handleDeleteProduct = async (prod) => {
-    if (!window.confirm(`Hapus produk "${prod.kode} - ${prod.nama}" beserta riwayat stoknya?`)) return;
-    const batch = writeBatch(db);
-    batch.delete(doc(db, "products", prod.id));
-    const snap = await getDocs(query(collection(db, "stock_logs"), where("product_id", "==", prod.id)));
-    snap.forEach((d) => batch.delete(d.ref));
-    await batch.commit();
-  };
-
-  const openAdjustModal = (prod) => {
-    const prodIsGratis = Boolean(prod.is_gratis || (prod.harga_asli || 0) === 0);
-    const prodMasukLogs = logs.filter(
-      (l) => l.product_id === prod.id && l.tipe === "masuk"
-    );
-
-    let maxNum = 0;
-    const uniqueKeys = new Set();
-    prodMasukLogs.forEach((l) => {
-      const label = (l.batch_label || "Stok 1").trim();
-      uniqueKeys.add(`${label}__${l.tanggal || ""}`);
-      const match = label.match(/(\d+)/);
-      if (match) {
-        const num = parseInt(match[1], 10);
-        if (num > maxNum) maxNum = num;
-      }
-    });
-    const nextNum = maxNum > 0 ? maxNum + 1 : uniqueKeys.size + 1;
-
-    setSelectedProd(prod);
-    setAdjForm({
-      tipe: prodIsGratis ? "masuk_gratis" : "masuk",
-      is_gratis: prodIsGratis,
-      qty: "",
-      tanggal: todayStr(),
-      batch_mode: "new_batch",
-      batch_label: `Stok ${nextNum}`,
-      catatan: "",
-    });
-  };
-
-  const handleAdjustStock = async (e) => {
-    e.preventDefault();
-    if (!selectedProd) return;
-    const qtyNum = Number(adjForm.qty);
-    if (qtyNum <= 0) return alert("Jumlah harus lebih dari 0");
-
-    const isMasuk = adjForm.tipe === "masuk" || adjForm.tipe === "masuk_gratis";
-    const isGratisLog =
-      adjForm.tipe === "masuk_gratis" ||
-      Boolean(selectedProd.is_gratis || (selectedProd.harga_asli || 0) === 0);
-
-    const delta = isMasuk ? qtyNum : -qtyNum;
-    const storedTipe = adjForm.tipe === "masuk_gratis" ? "masuk" : adjForm.tipe;
-    const finalBatchLabel = adjForm.batch_label.trim() || "Stok 1";
-    const tglFormatted = formatTanggalID(adjForm.tanggal);
-    const prodRef = doc(db, "products", selectedProd.id);
-
+  const handleDownloadJPG = async () => {
+    if (!reportRef.current) return;
     try {
-      await runTransaction(db, async (transaction) => {
-        const prodDoc = await transaction.get(prodRef);
-        if (!prodDoc.exists()) throw new Error("Produk tidak ditemukan");
-        const newStok = (prodDoc.data().stok_saat_ini || 0) + delta;
-        if (newStok < 0) throw new Error("Stok tidak mencukupi untuk dikurangi");
-
-        transaction.update(prodRef, { stok_saat_ini: newStok, updated_at: serverTimestamp() });
-        transaction.set(doc(collection(db, "stock_logs")), {
-          product_id: selectedProd.id,
-          kode: selectedProd.kode,
-          nama: selectedProd.nama,
-          tipe: storedTipe,
-          is_gratis: isGratisLog,
-          qty: qtyNum,
-          harga_asli_snapshot: isGratisLog ? 0 : selectedProd.harga_asli || 0,
-          tanggal: adjForm.tanggal,
-          batch_label: finalBatchLabel,
-          catatan:
-            adjForm.catatan.trim() ||
-            (adjForm.tipe === "masuk_gratis"
-              ? `Stok masuk gratis / bonus (${finalBatchLabel} • ${tglFormatted})`
-              : `${finalBatchLabel} • Tgl ${tglFormatted}`),
-          created_at: serverTimestamp(),
-        });
+      const dataUrl = await toJpeg(reportRef.current, {
+        quality: 0.95,
+        backgroundColor: "#ffffff",
       });
-
-      setSelectedProd(null);
+      const link = document.createElement("a");
+      link.download = `DMagnus-${tab}-${new Date().toISOString().split("T")[0]}.jpg`;
+      link.href = dataUrl;
+      link.click();
     } catch (err) {
-      alert(err.message);
+      alert("Gagal mengunduh JPG: " + err.message);
     }
   };
 
-  // Riwayat aktif (hanya untuk produk yang masih ada)
-  const activeLogs = useMemo(() => {
-    const activeIds = new Set(products.map((p) => p.id));
-    return logs.filter((log) => activeIds.has(log.product_id));
-  }, [logs, products]);
-
-  // Daftar tanggal unik untuk dropdown filter Riwayat Stok
-  const availableLogDates = useMemo(() => {
-    const countMap = new Map();
-    activeLogs.forEach((log) => {
-      const tgl = log.tanggal || "Tanpa Tanggal";
-      countMap.set(tgl, (countMap.get(tgl) || 0) + 1);
-    });
-    return Array.from(countMap.entries())
-      .sort((a, b) => b[0].localeCompare(a[0]))
-      .map(([tanggal, count]) => ({
-        tanggal,
-        label: `${formatTanggalID(tanggal)} (${count} aktivitas)`,
-      }));
-  }, [activeLogs]);
-
-  // Reset filter tanggal jika tanggal yang dipilih sudah tidak tersedia
-  useEffect(() => {
-    if (
-      selectedLogDate !== "all" &&
-      !availableLogDates.some((d) => d.tanggal === selectedLogDate)
-    ) {
-      setSelectedLogDate("all");
-    }
-  }, [availableLogDates, selectedLogDate]);
-
-  const groupedLogs = useMemo(() => {
-    const filtered =
-      selectedLogDate === "all"
-        ? activeLogs
-        : activeLogs.filter((log) => (log.tanggal || "Tanpa Tanggal") === selectedLogDate);
-
-    return filtered.reduce((acc, log) => {
-      const tgl = log.tanggal || "Tanpa Tanggal";
-      if (!acc[tgl]) acc[tgl] = [];
-      acc[tgl].push(log);
-      return acc;
-    }, {});
-  }, [activeLogs, selectedLogDate]);
-
-  const totalNilaiStok = products.reduce((acc, p) => {
-    if (p.is_gratis) return acc;
-    return acc + (p.stok_saat_ini || 0) * (p.harga_asli || 0);
-  }, 0);
+  const handlePrintPDF = () => {
+    window.print();
+  };
 
   return (
     <div className="space-y-6 pb-20">
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+      {/* Header & Tombol Aksi (Disembunyikan saat Print PDF) */}
+      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 print:hidden">
         <div>
-          <h1 className="text-xl font-bold text-slate-800">Stok Barang — D'Magnus</h1>
-          <p className="text-sm text-slate-500">Karangdaleman • Master Produk & Riwayat Stok</p>
+          <h1 className="text-xl font-bold text-slate-800">Laporan & Export</h1>
+          <p className="text-sm text-slate-500">Unduh sebagai JPG (WhatsApp) atau PDF (Cetak)</p>
         </div>
-        <div className="flex items-center gap-3">
-          <div className="bg-emerald-50 border border-emerald-200 px-3.5 py-2 rounded-xl">
-            <p className="text-[11px] text-emerald-700">Nilai Sisa Stok (Harga Asli)</p>
-            <p className="text-base font-bold text-emerald-900">Rp {totalNilaiStok.toLocaleString("id-ID")}</p>
-          </div>
-          {isAdmin && (
+
+        {isAdmin && (
+          <div className="flex flex-wrap gap-2">
             <button
-              onClick={openAddModal}
-              className="bg-emerald-600 hover:bg-emerald-700 text-white px-4 py-2.5 rounded-xl text-sm font-medium flex items-center gap-1.5 shadow-sm"
+              onClick={handleDownloadJPG}
+              className="bg-emerald-600 hover:bg-emerald-700 text-white px-3.5 py-2 rounded-lg text-xs font-medium flex items-center gap-1.5"
             >
-              <Plus size={18} /> Tambah Produk
+              <ImageDown size={15} /> Unduh JPG
             </button>
-          )}
-        </div>
-      </div>
-
-      {/* Tabel Daftar Stok */}
-      <div className="bg-white rounded-xl border border-slate-200 overflow-x-auto">
-        <table className="w-full text-sm text-left">
-          <thead className="bg-slate-50 text-slate-600 border-b">
-            <tr>
-              <th className="p-3">Kode</th>
-              <th className="p-3">Nama, Kategori & Jenis</th>
-              <th className="p-3 text-right">Harga Asli</th>
-              <th className="p-3 text-center">Sisa Stok</th>
-              <th className="p-3 text-right">Nilai Stok</th>
-              {isAdmin && <th className="p-3 text-center">Aksi</th>}
-            </tr>
-          </thead>
-          <tbody className="divide-y">
-            {loading ? (
-              <tr><td colSpan={isAdmin ? 6 : 5} className="p-4 text-center text-slate-400">Memuat data...</td></tr>
-            ) : products.length === 0 ? (
-              <tr><td colSpan={isAdmin ? 6 : 5} className="p-4 text-center text-slate-400">Belum ada produk.</td></tr>
-            ) : (
-              products.map((p) => {
-                const isGratis = Boolean(p.is_gratis || (p.harga_asli || 0) === 0);
-                return (
-                  <tr key={p.id} className="hover:bg-slate-50">
-                    <td className="p-3 font-mono font-semibold text-slate-700">{p.kode}</td>
-                    <td className="p-3">
-                      <div className="font-medium text-slate-800">{p.nama}</div>
-                      <div className="flex flex-wrap items-center gap-1.5 mt-1">
-                        <span className="text-xs px-2 py-0.5 rounded-full bg-slate-100 text-slate-600">
-                          {p.kategori}
-                        </span>
-                        {isGratis ? (
-                          <span className="text-[11px] px-2 py-0.5 rounded-full bg-purple-100 text-purple-700 font-medium inline-flex items-center gap-1">
-                            <Gift size={11} /> Gratis / Bonus
-                          </span>
-                        ) : (
-                          <span className="text-[11px] px-2 py-0.5 rounded-full bg-emerald-50 text-emerald-700 font-medium">
-                            Reguler
-                          </span>
-                        )}
-                      </div>
-                    </td>
-                    <td className="p-3 text-right">
-                      {isGratis ? (
-                        <span className="text-xs font-medium text-purple-700">Rp 0 (Non-Setor)</span>
-                      ) : (
-                        <>Rp {(p.harga_asli || 0).toLocaleString("id-ID")}</>
-                      )}
-                    </td>
-                    <td className="p-3 text-center font-bold">
-                      {p.stok_saat_ini} <span className="font-normal text-xs text-slate-500">{p.satuan}</span>
-                    </td>
-                    <td className="p-3 text-right font-medium">
-                      {isGratis ? (
-                        <span className="text-xs text-slate-400">Rp 0 (Stok Fisik)</span>
-                      ) : (
-                        <span className="text-emerald-700">
-                          Rp {((p.stok_saat_ini || 0) * (p.harga_asli || 0)).toLocaleString("id-ID")}
-                        </span>
-                      )}
-                    </td>
-                    {isAdmin && (
-                      <td className="p-3">
-                        <div className="flex items-center justify-center gap-1.5">
-                          <button
-                            onClick={() => openAdjustModal(p)}
-                            className="text-xs bg-slate-800 text-white px-2.5 py-1.5 rounded-lg hover:bg-slate-700 inline-flex items-center gap-1"
-                          >
-                            <PackagePlus size={14} /> Stok
-                          </button>
-                          <button
-                            onClick={() =>
-                              setEditProd({
-                                ...p,
-                                is_gratis: Boolean(p.is_gratis || (p.harga_asli || 0) === 0),
-                              })
-                            }
-                            className="p-1.5 text-blue-600 hover:bg-blue-50 rounded-lg border border-blue-200"
-                          >
-                            <Pencil size={14} />
-                          </button>
-                          <button
-                            onClick={() => handleDeleteProduct(p)}
-                            className="p-1.5 text-rose-600 hover:bg-rose-50 rounded-lg border border-rose-200"
-                          >
-                            <Trash2 size={14} />
-                          </button>
-                        </div>
-                      </td>
-                    )}
-                  </tr>
-                );
-              })
-            )}
-          </tbody>
-        </table>
-      </div>
-
-      {/* Riwayat Stok dengan Dropdown Filter Tanggal Indonesia */}
-      <div className="bg-white rounded-xl border border-slate-200 p-4 space-y-4">
-        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
-          <h3 className="font-semibold text-slate-800 flex items-center gap-2 text-sm">
-            <Calendar size={16} className="text-slate-500" /> Riwayat Stok
-          </h3>
-
-          {availableLogDates.length > 0 && (
-            <div className="flex items-center gap-2">
-              <label htmlFor="filterLogDate" className="text-xs text-slate-500 shrink-0">
-                Tanggal Stok:
-              </label>
-              <select
-                id="filterLogDate"
-                value={selectedLogDate}
-                onChange={(e) => setSelectedLogDate(e.target.value)}
-                className="border border-slate-200 rounded-lg px-3 py-1.5 text-xs font-medium text-slate-700 bg-slate-50 focus:outline-none focus:border-emerald-500"
-              >
-                <option value="all">
-                  Semua Tanggal ({activeLogs.length} aktivitas)
-                </option>
-                {availableLogDates.map((d) => (
-                  <option key={d.tanggal} value={d.tanggal}>
-                    {d.label}
-                  </option>
-                ))}
-              </select>
-            </div>
-          )}
-        </div>
-
-        {Object.keys(groupedLogs).length === 0 ? (
-          <p className="text-sm text-slate-400">Belum ada riwayat stok.</p>
-        ) : (
-          Object.entries(groupedLogs).map(([tanggal, items]) => (
-            <div key={tanggal} className="border border-slate-200 rounded-xl overflow-hidden">
-              <div className="bg-slate-50 px-3 py-2 border-b border-slate-200 flex items-center justify-between">
-                <span className="text-xs font-bold text-slate-800">
-                  {formatTanggalID(tanggal)}
-                </span>
-                <span className="text-xs text-slate-500">{items.length} aktivitas</span>
-              </div>
-              <div className="divide-y text-sm px-3">
-                {items.map((log) => {
-                  const logGratis = Boolean(log.is_gratis || (log.harga_asli_snapshot ?? 1) === 0);
-                  return (
-                    <div key={log.id} className="py-2.5 flex items-center justify-between gap-2">
-                      <div>
-                        <div className="flex flex-wrap items-center gap-1.5">
-                          <span className="font-medium text-slate-800">{log.kode} - {log.nama}</span>
-                          {log.batch_label && (
-                            <span className="text-[10px] bg-blue-50 text-blue-700 px-1.5 py-0.5 rounded font-medium">
-                              {log.batch_label} {log.tanggal ? `(${formatTanggalID(log.tanggal)})` : ""}
-                            </span>
-                          )}
-                          {logGratis ? (
-                            <span className="text-[10px] bg-purple-100 text-purple-700 px-1.5 py-0.5 rounded font-medium inline-flex items-center gap-0.5">
-                              <Gift size={10} /> Gratis / Bonus
-                            </span>
-                          ) : (
-                            <span className="text-[10px] bg-slate-100 text-slate-600 px-1.5 py-0.5 rounded font-medium">
-                              Reguler
-                            </span>
-                          )}
-                        </div>
-                        <p className="text-xs text-slate-500 mt-0.5">{log.catatan}</p>
-                      </div>
-                      <span
-                        className={`font-semibold text-xs px-2.5 py-1 rounded-full shrink-0 ${
-                          log.tipe === "masuk"
-                            ? logGratis
-                              ? "bg-purple-100 text-purple-800"
-                              : "bg-emerald-100 text-emerald-800"
-                            : "bg-amber-100 text-amber-800"
-                        }`}
-                      >
-                        {log.tipe === "masuk" ? `+${log.qty}` : `-${log.qty}`} ({log.tipe})
-                      </span>
-                    </div>
-                  );
-                })}
-              </div>
-            </div>
-          ))
+            <button
+              onClick={handlePrintPDF}
+              className="bg-slate-800 hover:bg-slate-700 text-white px-3.5 py-2 rounded-lg text-xs font-medium flex items-center gap-1.5"
+            >
+              <Printer size={15} /> Simpan PDF / Cetak
+            </button>
+          </div>
         )}
       </div>
 
-      {/* MODAL TAMBAH PRODUK BARU */}
-      {isAdmin && showAddModal && (
-        <div className="fixed inset-0 bg-black/40 flex items-center justify-center p-4 z-50">
-          <form onSubmit={handleAddProduct} className="bg-white rounded-2xl max-w-lg w-full p-5 space-y-4 shadow-xl max-h-[90vh] overflow-y-auto">
-            <div className="flex items-center justify-between border-b pb-3">
-              <h2 className="font-bold text-slate-800">Tambah Produk Baru</h2>
-              <button type="button" onClick={() => setShowAddModal(false)} className="text-slate-400 hover:text-slate-600">
-                <X size={18} />
-              </button>
-            </div>
+      {/* Switch Tab Laporan */}
+      <div className="flex bg-slate-200 p-1 rounded-xl w-fit print:hidden">
+        <button
+          onClick={() => setTab("distributor")}
+          className={`px-3 py-1.5 text-xs font-medium rounded-lg flex items-center gap-1.5 ${
+            tab === "distributor" ? "bg-white text-slate-800 shadow-sm" : "text-slate-600"
+          }`}
+        >
+          <FileText size={14} /> Laporan Distributor (Harga Asli)
+        </button>
+        <button
+          onClick={() => setTab("utang")}
+          className={`px-3 py-1.5 text-xs font-medium rounded-lg flex items-center gap-1.5 ${
+            tab === "utang" ? "bg-white text-rose-700 shadow-sm" : "text-slate-600"
+          }`}
+        >
+          <Wallet size={14} /> Daftar Utang (Piutang)
+        </button>
+      </div>
 
-            {/* Pemilih Jenis Stok: Berbayar vs Gratis/Bonus */}
-            <div>
-              <label className="text-xs font-medium text-slate-600 block mb-1.5">Jenis Pencatatan Stok</label>
-              <div className="grid grid-cols-2 gap-2">
-                <button
-                  type="button"
-                  onClick={() => setNewProd({ ...newProd, is_gratis: false, harga_asli: newProd.harga_asli === 0 ? "" : newProd.harga_asli })}
-                  className={`p-2.5 rounded-xl border text-left transition flex items-start gap-2 ${
-                    !newProd.is_gratis
-                      ? "border-emerald-600 bg-emerald-50 text-emerald-900"
-                      : "border-slate-200 bg-white text-slate-600 hover:bg-slate-50"
-                  }`}
-                >
-                  <Banknote size={16} className="mt-0.5 shrink-0 text-emerald-600" />
-                  <div>
-                    <div className="text-xs font-bold">Stok Berbayar</div>
-                    <div className="text-[11px] opacity-80">Konsinyasi & wajib setor</div>
-                  </div>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setNewProd({ ...newProd, is_gratis: true, harga_asli: 0 })}
-                  className={`p-2.5 rounded-xl border text-left transition flex items-start gap-2 ${
-                    newProd.is_gratis
-                      ? "border-purple-600 bg-purple-50 text-purple-900"
-                      : "border-slate-200 bg-white text-slate-600 hover:bg-slate-50"
-                  }`}
-                >
-                  <Gift size={16} className="mt-0.5 shrink-0 text-purple-600" />
-                  <div>
-                    <div className="text-xs font-bold">Stok Gratis / Bonus</div>
-                    <div className="text-[11px] opacity-80">Fisik saja, tanpa setor</div>
-                  </div>
-                </button>
-              </div>
-            </div>
-
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-              <div>
-                <label className="text-xs text-slate-500">Kode Barang</label>
-                <input type="text" placeholder="Mis: RK-01" value={newProd.kode} onChange={(e) => setNewProd({ ...newProd, kode: e.target.value })} className="w-full border rounded-lg px-3 py-2 text-sm mt-1" required />
-              </div>
-              <div>
-                <label className="text-xs text-slate-500">Nama Barang</label>
-                <input type="text" placeholder="Mis: Altus White" value={newProd.nama} onChange={(e) => setNewProd({ ...newProd, nama: e.target.value })} className="w-full border rounded-lg px-3 py-2 text-sm mt-1" required />
-              </div>
-              <div>
-                <label className="text-xs text-slate-500">Kategori</label>
-                <div className="flex gap-1.5 mt-1">
-                  <select value={newProd.kategori} onChange={(e) => setNewProd({ ...newProd, kategori: e.target.value })} className="w-full border rounded-lg px-3 py-2 text-sm bg-white">
-                    {categories.map((k) => <option key={k} value={k}>{k}</option>)}
-                  </select>
-                  <button type="button" onClick={() => handleAddCategory("new")} className="px-2.5 bg-slate-100 border rounded-lg"><Plus size={16} /></button>
-                </div>
-              </div>
-              <div>
-                <label className="text-xs text-slate-500">Satuan</label>
-                <input type="text" placeholder="Slop / Pcs" value={newProd.satuan} onChange={(e) => setNewProd({ ...newProd, satuan: e.target.value })} className="w-full border rounded-lg px-3 py-2 text-sm mt-1" required />
-              </div>
-              <div>
-                <label className="text-xs text-slate-500">
-                  {newProd.is_gratis ? "Harga Asli (Otomatis Rp 0)" : "Harga Asli (Rp)"}
-                </label>
-                <input
-                  type="number"
-                  placeholder="100000"
-                  value={newProd.is_gratis ? 0 : newProd.harga_asli}
-                  disabled={newProd.is_gratis}
-                  onChange={(e) => setNewProd({ ...newProd, harga_asli: e.target.value })}
-                  className="w-full border rounded-lg px-3 py-2 text-sm mt-1 disabled:bg-purple-50 disabled:text-purple-700 disabled:border-purple-200"
-                  required={!newProd.is_gratis}
-                />
-              </div>
-              <div>
-                <label className="text-xs text-slate-500">Stok Awal (Opsional)</label>
-                <input type="number" min="0" placeholder="Kosongkan jika 0" value={newProd.stok_awal} onChange={(e) => setNewProd({ ...newProd, stok_awal: e.target.value })} className="w-full border rounded-lg px-3 py-2 text-sm mt-1" />
-              </div>
-              <div>
-                <label className="text-xs text-slate-500">
-                  Tanggal Masuk ({formatTanggalID(newProd.tanggal)})
-                </label>
-                <input type="date" value={newProd.tanggal} onChange={(e) => setNewProd({ ...newProd, tanggal: e.target.value })} className="w-full border rounded-lg px-3 py-2 text-sm mt-1" required />
-              </div>
-              <div>
-                <label className="text-xs text-slate-500">Urutan / Gelombang Stok</label>
-                <select
-                  value={newProd.batch_mode === "custom" ? "__custom__" : `${newProd.batch_label}__${newProd.tanggal}`}
-                  onChange={(e) => {
-                    const val = e.target.value;
-                    if (val === "__custom__") {
-                      setNewProd({ ...newProd, batch_mode: "custom" });
-                    } else if (val === "__new_first__") {
-                      setNewProd({ ...newProd, batch_mode: "auto", batch_label: "Stok 1" });
-                    } else {
-                      const [lbl, tgl] = val.split("__");
-                      setNewProd({
-                        ...newProd,
-                        batch_mode: "auto",
-                        batch_label: lbl,
-                        tanggal: tgl || newProd.tanggal,
-                      });
-                    }
-                  }}
-                  className="w-full border rounded-lg px-3 py-2 text-sm mt-1 bg-white"
-                >
-                  <option value="__new_first__">
-                    Stok 1 — Tgl {formatTanggalID(newProd.tanggal)} (Baru)
-                  </option>
-                  {globalBatches.map((b) => (
-                    <option key={b.key} value={b.key}>
-                      {b.batch_label} — Tgl {formatTanggalID(b.tanggal)}
-                    </option>
-                  ))}
-                  <option value="__custom__">Ketik urutan stok manual...</option>
-                </select>
-                {newProd.batch_mode === "custom" && (
-                  <input
-                    type="text"
-                    placeholder="Mis: Stok 2 / Stok Tambahan"
-                    value={newProd.batch_label}
-                    onChange={(e) => setNewProd({ ...newProd, batch_label: e.target.value })}
-                    className="w-full border rounded-lg px-3 py-1.5 text-sm mt-1.5"
-                    required
-                  />
-                )}
-              </div>
-            </div>
-            <div className="flex justify-end gap-2 pt-2 border-t">
-              <button type="button" onClick={() => setShowAddModal(false)} className="px-4 py-2 text-sm text-slate-600 rounded-lg">Batal</button>
-              <button type="submit" className="px-4 py-2 text-sm bg-emerald-600 text-white rounded-lg font-medium">Simpan Produk</button>
-            </div>
-          </form>
+      {/* Area yang akan di-Export ke JPG / PDF */}
+      <div
+        ref={reportRef}
+        className="bg-white p-6 rounded-xl border border-slate-200 space-y-6 shadow-sm"
+      >
+        <div className="border-b pb-3 flex justify-between items-start">
+          <div>
+            <h2 className="text-lg font-bold text-slate-900">D'MAGNUS — KARANGDALEMAN</h2>
+            <p className="text-xs text-slate-500">
+              {tab === "distributor"
+                ? "Laporan Penjualan (Harga Asli), Pergerakan Stok & Distribusi Barang Gratis"
+                : "Daftar Piutang / Utang Pembeli Belum Lunas"}
+            </p>
+          </div>
+          <span className="text-xs font-mono text-slate-500">
+            Tanggal: {new Date().toLocaleDateString("id-ID")}
+          </span>
         </div>
-      )}
 
-      {/* MODAL EDIT PRODUK */}
-      {isAdmin && editProd && (
-        <div className="fixed inset-0 bg-black/40 flex items-center justify-center p-4 z-50">
-          <form onSubmit={handleUpdateProduct} className="bg-white rounded-2xl max-w-md w-full p-5 space-y-4 shadow-xl">
-            <div className="flex items-center justify-between">
-              <h2 className="font-bold text-slate-800">Edit Produk</h2>
-              <button type="button" onClick={() => setEditProd(null)} className="text-slate-400"><X size={18} /></button>
-            </div>
-
-            <div className="grid grid-cols-2 gap-2">
-              <button
-                type="button"
-                onClick={() => setEditProd({ ...editProd, is_gratis: false })}
-                className={`p-2 rounded-lg border text-xs font-medium flex items-center justify-center gap-1.5 ${
-                  !editProd.is_gratis
-                    ? "border-emerald-600 bg-emerald-50 text-emerald-800"
-                    : "border-slate-200 text-slate-600"
-                }`}
-              >
-                <Banknote size={14} /> Stok Berbayar
-              </button>
-              <button
-                type="button"
-                onClick={() => setEditProd({ ...editProd, is_gratis: true, harga_asli: 0 })}
-                className={`p-2 rounded-lg border text-xs font-medium flex items-center justify-center gap-1.5 ${
-                  editProd.is_gratis
-                    ? "border-purple-600 bg-purple-50 text-purple-800"
-                    : "border-slate-200 text-slate-600"
-                }`}
-              >
-                <Gift size={14} /> Gratis / Bonus
-              </button>
-            </div>
-
-            <div className="space-y-3">
-              <div>
-                <label className="text-xs text-slate-500">Kode Barang</label>
-                <input type="text" value={editProd.kode} onChange={(e) => setEditProd({ ...editProd, kode: e.target.value })} className="w-full border rounded-lg px-3 py-2 text-sm mt-1" required />
+        {/* ISI TAB 1: LAPORAN DISTRIBUTOR */}
+        {tab === "distributor" && (
+          <>
+            {/* BAGIAN A: TABEL BARANG BERBAYAR (MEMILIKI NILAI PENJUALAN) */}
+            <div className="space-y-2">
+              <h3 className="text-xs font-bold uppercase tracking-wider text-slate-700">
+                1. Rekap Penjualan & Stok Berbayar (Wajib Setor)
+              </h3>
+              <div className="overflow-x-auto">
+                <table className="w-full text-xs text-left border-collapse">
+                  <thead>
+                    <tr className="bg-slate-100 text-slate-700 border-y">
+                      <th className="p-2">Kode</th>
+                      <th className="p-2">Nama Barang</th>
+                      <th className="p-2 text-right">Harga Asli</th>
+                      <th className="p-2 text-center">Stok Awal</th>
+                      <th className="p-2 text-center">Terjual</th>
+                      <th className="p-2 text-right">Nilai Terjual</th>
+                      <th className="p-2 text-center">Sisa Stok</th>
+                      <th className="p-2 text-right">Nilai Sisa</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y">
+                    {paidSummary.length === 0 ? (
+                      <tr>
+                        <td colSpan="8" className="p-4 text-center text-slate-400">
+                          Belum ada produk berbayar.
+                        </td>
+                      </tr>
+                    ) : (
+                      paidSummary.map((p) => (
+                        <tr key={p.id}>
+                          <td className="p-2 font-mono font-semibold">{p.kode}</td>
+                          <td className="p-2 font-medium">{p.nama}</td>
+                          <td className="p-2 text-right">
+                            Rp {p.harga_asli.toLocaleString("id-ID")}
+                          </td>
+                          <td className="p-2 text-center font-medium text-slate-700">
+                            {p.stokAwal}
+                          </td>
+                          <td className="p-2 text-center font-semibold">{p.qtyTerjual}</td>
+                          <td className="p-2 text-right text-amber-800 font-medium">
+                            Rp {p.totalHargaAsli.toLocaleString("id-ID")}
+                          </td>
+                          <td className="p-2 text-center font-bold">
+                            {p.stok_saat_ini || 0} {p.satuan}
+                          </td>
+                          <td className="p-2 text-right text-emerald-700 font-medium">
+                            Rp {p.nilaiSisaStok.toLocaleString("id-ID")}
+                          </td>
+                        </tr>
+                      ))
+                    )}
+                  </tbody>
+                </table>
               </div>
-              <div>
-                <label className="text-xs text-slate-500">Nama Barang</label>
-                <input type="text" value={editProd.nama} onChange={(e) => setEditProd({ ...editProd, nama: e.target.value })} className="w-full border rounded-lg px-3 py-2 text-sm mt-1" required />
-              </div>
-              <div>
-                <label className="text-xs text-slate-500">Kategori</label>
-                <div className="flex gap-1.5 mt-1">
-                  <select value={editProd.kategori} onChange={(e) => setEditProd({ ...editProd, kategori: e.target.value })} className="w-full border rounded-lg px-3 py-2 text-sm bg-white">
-                    {categories.map((k) => <option key={k} value={k}>{k}</option>)}
-                  </select>
-                  <button type="button" onClick={() => handleAddCategory("edit")} className="px-2.5 bg-slate-100 border rounded-lg"><Plus size={16} /></button>
+
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 pt-2 text-xs">
+                <div className="bg-slate-50 p-3 rounded-lg border border-slate-100">
+                  <span className="text-slate-500">Total Wajib Setor</span>
+                  <p className="font-bold text-slate-900 text-sm mt-0.5">
+                    Rp {totalWajibSetor.toLocaleString("id-ID")}
+                  </p>
+                </div>
+                <div className="bg-emerald-50 p-3 rounded-lg border border-emerald-100">
+                  <span className="text-emerald-700">Sudah Disetor</span>
+                  <p className="font-bold text-emerald-900 text-sm mt-0.5">
+                    Rp {totalSudahDisetor.toLocaleString("id-ID")}
+                  </p>
+                </div>
+                <div className="bg-amber-50 p-3 rounded-lg border border-amber-100">
+                  <span className="text-amber-800">Sisa Wajib Setor</span>
+                  <p className="font-bold text-amber-950 text-sm mt-0.5">
+                    Rp {sisaSetor.toLocaleString("id-ID")}
+                  </p>
+                </div>
+                <div className="bg-blue-50 p-3 rounded-lg border border-blue-100">
+                  <span className="text-blue-700">Nilai Sisa Stok</span>
+                  <p className="font-bold text-blue-950 text-sm mt-0.5">
+                    Rp {totalNilaiSisaStok.toLocaleString("id-ID")}
+                  </p>
                 </div>
               </div>
-              <div className="grid grid-cols-2 gap-3">
-                <div>
-                  <label className="text-xs text-slate-500">Satuan</label>
-                  <input type="text" value={editProd.satuan} onChange={(e) => setEditProd({ ...editProd, satuan: e.target.value })} className="w-full border rounded-lg px-3 py-2 text-sm mt-1" required />
+            </div>
+
+            {/* BAGIAN B: TABEL BARANG GRATIS / BONUS (TERPISAH) */}
+            {(freeSummary.length > 0 || daftarPenerimaGratis.length > 0) && (
+              <div className="pt-4 border-t border-slate-200 space-y-4">
+                <div className="space-y-2">
+                  <h3 className="text-xs font-bold uppercase tracking-wider text-purple-800 flex items-center gap-1.5">
+                    <Gift size={14} /> 2. Rekap Stok Barang Gratis / Bonus (Non-Setor)
+                  </h3>
+                  <div className="overflow-x-auto">
+                    <table className="w-full text-xs text-left border-collapse">
+                      <thead>
+                        <tr className="bg-purple-50 text-purple-900 border-y border-purple-200">
+                          <th className="p-2">Kode</th>
+                          <th className="p-2">Nama Barang</th>
+                          <th className="p-2 text-center">Stok Awal</th>
+                          <th className="p-2 text-center">Keluar Gratis</th>
+                          <th className="p-2 text-center">Sisa Stok</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y">
+                        {freeSummary.length === 0 ? (
+                          <tr>
+                            <td colSpan="5" className="p-3 text-center text-slate-400">
+                              Tidak ada stok barang gratis.
+                            </td>
+                          </tr>
+                        ) : (
+                          freeSummary.map((p) => (
+                            <tr key={p.id}>
+                              <td className="p-2 font-mono font-semibold text-slate-700">
+                                {p.kode}
+                              </td>
+                              <td className="p-2 font-medium text-slate-800">{p.nama}</td>
+                              <td className="p-2 text-center font-medium text-slate-700">
+                                {p.stokAwal} {p.satuan}
+                              </td>
+                              <td className="p-2 text-center font-semibold text-purple-700">
+                                {p.qtyKeluarGratis} {p.satuan}
+                              </td>
+                              <td className="p-2 text-center font-bold text-slate-800">
+                                {p.stok_saat_ini || 0} {p.satuan}
+                              </td>
+                            </tr>
+                          ))
+                        )}
+                      </tbody>
+                    </table>
+                  </div>
                 </div>
-                <div>
-                  <label className="text-xs text-slate-500">Harga Asli (Rp)</label>
-                  <input
-                    type="number"
-                    value={editProd.is_gratis ? 0 : editProd.harga_asli}
-                    disabled={editProd.is_gratis}
-                    onChange={(e) => setEditProd({ ...editProd, harga_asli: e.target.value })}
-                    className="w-full border rounded-lg px-3 py-2 text-sm mt-1 disabled:bg-purple-50 disabled:text-purple-700"
-                    required={!editProd.is_gratis}
-                  />
+
+                {/* BAGIAN C: DAFTAR PENERIMA BARANG GRATIS */}
+                <div className="space-y-2">
+                  <h3 className="text-xs font-bold uppercase tracking-wider text-slate-700 flex items-center gap-1.5">
+                    <Users size={14} className="text-purple-700" /> 3. Daftar Penerima Barang Gratis / Sampel
+                  </h3>
+                  <div className="overflow-x-auto">
+                    <table className="w-full text-xs text-left border-collapse">
+                      <thead>
+                        <tr className="bg-slate-100 text-slate-700 border-y">
+                          <th className="p-2">Tanggal</th>
+                          <th className="p-2">Penerima / Acara</th>
+                          <th className="p-2">Keterangan</th>
+                          <th className="p-2">Barang Diterima</th>
+                          <th className="p-2 text-center">Total Qty</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y">
+                        {daftarPenerimaGratis.length === 0 ? (
+                          <tr>
+                            <td colSpan="5" className="p-3 text-center text-slate-400">
+                              Belum ada catatan penerima barang gratis.
+                            </td>
+                          </tr>
+                        ) : (
+                          daftarPenerimaGratis.map((row) => (
+                            <tr key={row.id}>
+                              <td className="p-2 font-mono whitespace-nowrap">{row.tanggal}</td>
+                              <td className="p-2 font-medium text-slate-800">{row.penerima}</td>
+                              <td className="p-2 text-slate-600">{row.keterangan}</td>
+                              <td className="p-2 text-slate-700">{row.barangText}</td>
+                              <td className="p-2 text-center font-semibold text-purple-700">
+                                {row.totalQty}
+                              </td>
+                            </tr>
+                          ))
+                        )}
+                      </tbody>
+                    </table>
+                  </div>
                 </div>
               </div>
-            </div>
-            <div className="flex justify-end gap-2 pt-2">
-              <button type="button" onClick={() => setEditProd(null)} className="px-4 py-2 text-sm text-slate-600 rounded-lg">Batal</button>
-              <button type="submit" className="px-4 py-2 text-sm bg-blue-600 text-white rounded-lg font-medium">Simpan</button>
-            </div>
-          </form>
-        </div>
-      )}
+            )}
+          </>
+        )}
 
-      {/* MODAL UPDATE STOK */}
-      {isAdmin && selectedProd && (
-        <div className="fixed inset-0 bg-black/40 flex items-center justify-center p-4 z-50">
-          <form onSubmit={handleAdjustStock} className="bg-white rounded-2xl max-w-md w-full p-5 space-y-4 shadow-xl max-h-[90vh] overflow-y-auto">
-            <div className="flex items-start justify-between gap-2">
-              <div>
-                <h2 className="font-bold text-slate-800">Update Stok: {selectedProd.kode} - {selectedProd.nama}</h2>
-                <p className="text-xs text-slate-500 mt-0.5">
-                  Sisa saat ini: <span className="font-semibold text-slate-700">{selectedProd.stok_saat_ini} {selectedProd.satuan}</span>
+        {/* ISI TAB 2: DAFTAR UTANG */}
+        {tab === "utang" && (
+          <>
+            <div className="overflow-x-auto">
+              <table className="w-full text-xs text-left border-collapse">
+                <thead>
+                  <tr className="bg-slate-100 text-slate-700 border-y">
+                    <th className="p-2">Tgl Jual</th>
+                    <th className="p-2">Pembeli</th>
+                    <th className="p-2">Barang</th>
+                    <th className="p-2 text-right">Tagihan</th>
+                    <th className="p-2 text-right">Dibayar</th>
+                    <th className="p-2 text-right">Sisa Utang</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y">
+                  {daftarUtang.length === 0 ? (
+                    <tr>
+                      <td colSpan="6" className="p-4 text-center text-slate-400">
+                        Tidak ada piutang berjalan.
+                      </td>
+                    </tr>
+                  ) : (
+                    daftarUtang.map((s) => (
+                      <tr key={s.id}>
+                        <td className="p-2 font-mono">{s.tanggal_jual}</td>
+                        <td className="p-2 font-medium">{s.nama_pembeli}</td>
+                        <td className="p-2">
+                          {(s.items || []).map((i) => `${i.kode}×${i.qty}`).join(", ")}
+                        </td>
+                        <td className="p-2 text-right">
+                          Rp {(s.total_tagihan || 0).toLocaleString("id-ID")}
+                        </td>
+                        <td className="p-2 text-right text-emerald-700">
+                          Rp {(s.total_dibayar || 0).toLocaleString("id-ID")}
+                        </td>
+                        <td className="p-2 text-right font-bold text-rose-700">
+                          Rp {(s.sisa_utang || 0).toLocaleString("id-ID")}
+                        </td>
+                      </tr>
+                    ))
+                  )}
+                </tbody>
+              </table>
+            </div>
+
+            <div className="flex justify-end pt-3 border-t">
+              <div className="bg-rose-50 border border-rose-200 px-4 py-2 rounded-lg text-right">
+                <span className="text-xs text-rose-700">Total Sisa Piutang</span>
+                <p className="text-base font-bold text-rose-900">
+                  Rp {totalPiutang.toLocaleString("id-ID")}
                 </p>
               </div>
-              <button type="button" onClick={() => setSelectedProd(null)} className="text-slate-400 hover:text-slate-600">
-                <X size={18} />
-              </button>
             </div>
-
-            <div className="space-y-3">
-              {/* Dropdown Gelombang / Tanggal Stok (Format Tanggal Indonesia) */}
-              <div>
-                <label className="text-xs font-medium text-slate-600">Pilih Urutan / Tanggal Stok</label>
-                <select
-                  value={
-                    adjForm.batch_mode === "new_batch"
-                      ? "__new_batch__"
-                      : adjForm.batch_mode === "custom"
-                      ? "__custom__"
-                      : `${adjForm.batch_label}__${adjForm.tanggal}`
-                  }
-                  onChange={(e) => {
-                    const val = e.target.value;
-                    if (val === "__new_batch__") {
-                      setAdjForm({
-                        ...adjForm,
-                        batch_mode: "new_batch",
-                        batch_label: `Stok ${nextBatchNumberForSelected}`,
-                        tanggal: todayStr(),
-                      });
-                    } else if (val === "__custom__") {
-                      setAdjForm({
-                        ...adjForm,
-                        batch_mode: "custom",
-                      });
-                    } else {
-                      const [lbl, tgl] = val.split("__");
-                      setAdjForm({
-                        ...adjForm,
-                        batch_mode: "existing",
-                        batch_label: lbl,
-                        tanggal: tgl || adjForm.tanggal,
-                      });
-                    }
-                  }}
-                  className="w-full border border-blue-200 bg-blue-50/40 rounded-lg px-3 py-2 text-sm mt-1 font-medium text-slate-800"
-                >
-                  <option value="__new_batch__">
-                    + Gelombang Baru: Stok {nextBatchNumberForSelected} ({formatTanggalID(adjForm.batch_mode === "new_batch" ? adjForm.tanggal : todayStr())})
-                  </option>
-                  {selectedProdBatches.map((b) => (
-                    <option key={b.key} value={b.key}>
-                      {b.batch_label} — {formatTanggalID(b.tanggal)} (+{b.totalQty} {selectedProd.satuan}{b.is_gratis ? " • Gratis" : ""})
-                    </option>
-                  ))}
-                  <option value="__custom__">Ketik label urutan stok manual...</option>
-                </select>
-
-                {adjForm.batch_mode === "custom" && (
-                  <input
-                    type="text"
-                    placeholder="Mis: Stok 2 Susulan"
-                    value={adjForm.batch_label}
-                    onChange={(e) => setAdjForm({ ...adjForm, batch_label: e.target.value })}
-                    className="w-full border rounded-lg px-3 py-1.5 text-sm mt-1.5"
-                    required
-                  />
-                )}
-              </div>
-
-              <div className="grid grid-cols-2 gap-3">
-                <div>
-                  <label className="text-xs text-slate-500">
-                    Tanggal ({formatTanggalID(adjForm.tanggal)})
-                  </label>
-                  <input
-                    type="date"
-                    value={adjForm.tanggal}
-                    onChange={(e) => setAdjForm({ ...adjForm, tanggal: e.target.value })}
-                    className="w-full border rounded-lg px-3 py-2 text-sm mt-1"
-                    required
-                  />
-                </div>
-                <div>
-                  <label className="text-xs text-slate-500">Label Urutan Tercatat</label>
-                  <input
-                    type="text"
-                    value={adjForm.batch_label}
-                    onChange={(e) => setAdjForm({ ...adjForm, batch_label: e.target.value })}
-                    className="w-full border rounded-lg px-3 py-2 text-sm mt-1 bg-slate-50"
-                    required
-                  />
-                </div>
-              </div>
-
-              <div>
-                <label className="text-xs text-slate-500">Jenis Perubahan</label>
-                <select value={adjForm.tipe} onChange={(e) => setAdjForm({ ...adjForm, tipe: e.target.value })} className="w-full border rounded-lg px-3 py-2 text-sm mt-1 bg-white">
-                  {!selectedProd.is_gratis && (
-                    <option value="masuk">Stok Masuk Berbayar / Reguler (+)</option>
-                  )}
-                  <option value="masuk_gratis">Stok Masuk Gratis / Bonus (+)</option>
-                  <option value="retur">Retur ke Toko (-)</option>
-                  <option value="rusak">Barang Rusak (-)</option>
-                  <option value="sampel">Sampel Promosi (-)</option>
-                </select>
-                {adjForm.tipe === "masuk_gratis" && (
-                  <p className="text-[11px] text-purple-700 bg-purple-50 px-2.5 py-1.5 rounded-lg mt-1.5">
-                    Dicatat sebagai stok fisik gratis/bonus tanpa menambah nilai kewajiban setor uang.
-                  </p>
-                )}
-              </div>
-              <div>
-                <label className="text-xs text-slate-500">Jumlah ({selectedProd.satuan})</label>
-                <input type="number" min="1" value={adjForm.qty} onChange={(e) => setAdjForm({ ...adjForm, qty: e.target.value })} className="w-full border rounded-lg px-3 py-2 text-sm mt-1" required />
-              </div>
-              <div>
-                <label className="text-xs text-slate-500">Catatan</label>
-                <input type="text" placeholder={adjForm.tipe === "masuk_gratis" ? "Mis: Bonus pembelian / sampel dari pusat" : "Keterangan tambahan..."} value={adjForm.catatan} onChange={(e) => setAdjForm({ ...adjForm, catatan: e.target.value })} className="w-full border rounded-lg px-3 py-2 text-sm mt-1" />
-              </div>
-            </div>
-            <div className="flex justify-end gap-2 pt-2">
-              <button type="button" onClick={() => setSelectedProd(null)} className="px-4 py-2 text-sm text-slate-600 rounded-lg">Batal</button>
-              <button type="submit" className="px-4 py-2 text-sm bg-emerald-600 text-white rounded-lg font-medium">Simpan</button>
-            </div>
-          </form>
-        </div>
-      )}
+          </>
+        )}
+      </div>
     </div>
   );
 }
