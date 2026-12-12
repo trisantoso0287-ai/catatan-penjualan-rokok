@@ -16,13 +16,13 @@ import {
 } from "lucide-react";
 
 const MENU_ITEMS = [
-  { path: "/", label: "Dashboard", icon: LayoutDashboard },
-  { path: "/stok", label: "Stok", icon: Package },
-  { path: "/penjualan", label: "Penjualan", icon: ShoppingCart },
-  { path: "/piutang", label: "Piutang", icon: Wallet },
-  { path: "/setoran", label: "Setoran", icon: Banknote },
-  { path: "/laporan", label: "Laporan", icon: FileText },
-  { path: "/arsip", label: "Arsip", icon: Archive },
+  { path: "/", label: "Dashboard", icon: LayoutDashboard, adminOnly: false },
+  { path: "/stok", label: "Stok", icon: Package, adminOnly: true },
+  { path: "/penjualan", label: "Penjualan", icon: ShoppingCart, adminOnly: false },
+  { path: "/piutang", label: "Piutang", icon: Wallet, adminOnly: false },
+  { path: "/setoran", label: "Setoran", icon: Banknote, adminOnly: false },
+  { path: "/laporan", label: "Laporan", icon: FileText, adminOnly: true },
+  { path: "/arsip", label: "Arsip", icon: Archive, adminOnly: true },
 ];
 
 export default function Layout({ user }) {
@@ -35,7 +35,7 @@ export default function Layout({ user }) {
 
   const visibleMenus = isAdmin
     ? MENU_ITEMS
-    : MENU_ITEMS.filter((m) => m.path !== "/arsip");
+    : MENU_ITEMS.filter((m) => !m.adminOnly);
 
   const activeMenuLabel =
     visibleMenus.find((m) => m.path === location.pathname)?.label || "Karangdaleman";

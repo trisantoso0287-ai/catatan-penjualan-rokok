@@ -24,9 +24,34 @@ import {
   Gift,
   Banknote,
   Filter,
+  ChevronLeft,
+  ChevronRight,
+  Calendar,
 } from "lucide-react";
 
 const todayStr = () => new Date().toISOString().split("T")[0];
+
+const BULAN_ID = [
+  "Januari",
+  "Februari",
+  "Maret",
+  "April",
+  "Mei",
+  "Juni",
+  "Juli",
+  "Agustus",
+  "September",
+  "Oktober",
+  "November",
+  "Desember",
+];
+
+const formatBulanTahunID = (ym) => {
+  if (!ym || !ym.includes("-")) return ym || "-";
+  const [y, m] = ym.split("-");
+  const idx = parseInt(m, 10) - 1;
+  return `${BULAN_ID[idx] || m} ${y}`;
+};
 
 export default function Penjualan() {
   const { isAdmin } = useOutletContext();
@@ -34,11 +59,15 @@ export default function Penjualan() {
   const [sales, setSales] = useState([]);
   const [showAddModal, setShowAddModal] = useState(false);
 
+  // Navigasi Halaman Per Bulan ("YYYY-MM" atau "ALL")
+  const [selectedMonth, setSelectedMonth] = useState("");
+  const [monthInitialized, setMonthInitialized] = useState(false);
+
   // Mode utama modal: "jual" (Penjualan) | "gratis" (Barang Keluar)
   const [txMode, setTxMode] = useState("jual");
   // Sub-tab khusus mode Penjualan: "manual" | "wa"
   const [tab, setTab] = useState("manual");
-  // Filter tampilan riwayat di halaman utama: "all" | "jual" | "gratis"
+  // Dropdown filter status & jenis transaksi
   const [historyFilter, setHistoryFilter] = useState("all");
 
   const [form, setForm] = useState({
@@ -60,7 +89,7 @@ export default function Penjualan() {
       setProducts(snap.docs.map((d) => ({ id: d.id, ...d.data() })))
     );
     const unsubSales = onSnapshot(query(collection(db, "sales"), orderBy("tanggal_jual", "desc")), (snap) =>
-      setSales(snap.docs.slice(0, 50).map((d) => ({ id: d.id, ...d.data() })))
+      setSales(snap.docs.map((d) => ({ id: d.id, ...d.data() })))
     );
     return () => {
       unsubProd();
@@ -68,7 +97,36 @@ export default function Penjualan() {
     };
   }, []);
 
-  // Pisahkan produk berbayar (memiliki harga/nilai) vs produk gratis
+  // Daftar bulan unik terurut kronologis (lama -> baru) untuk navigasi << Bulan >>
+  const availableMonths = useMemo(() => {
+    const monthSet = new Set();
+    monthSet.add(todayStr().slice(0, 7));
+    sales.forEach((s) => {
+      if (s.tanggal_jual && s.tanggal_jual.length >= 7) {
+        monthSet.add(s.tanggal_jual.slice(0, 7));
+      }
+    });
+    return Array.from(monthSet).sort((a, b) => a.localeCompare(b));
+  }, [sales]);
+
+  useEffect(() => {
+    if (!monthInitialized && availableMonths.length > 0) {
+      const latestSaleMonth = sales.find(
+        (s) => s.tanggal_jual && s.tanggal_jual.length >= 7
+      )?.tanggal_jual.slice(0, 7);
+      setSelectedMonth(latestSaleMonth || availableMonths[availableMonths.length - 1]);
+      setMonthInitialized(true);
+    }
+  }, [availableMonths, sales, monthInitialized]);
+
+  const currentMonthIdx = availableMonths.indexOf(selectedMonth);
+  const prevMonth = currentMonthIdx > 0 ? availableMonths[currentMonthIdx - 1] : null;
+  const nextMonth =
+    currentMonthIdx >= 0 && currentMonthIdx < availableMonths.length - 1
+      ? availableMonths[currentMonthIdx + 1]
+      : null;
+
+  // Pisahkan produk berbayar vs gratis
   const paidProducts = useMemo(
     () => products.filter((p) => !p.is_gratis && (Number(p.harga_asli) || 0) > 0),
     [products]
@@ -100,7 +158,6 @@ export default function Penjualan() {
   const switchModalMode = (mode) => {
     setTxMode(mode);
     if (mode === "gratis") setTab("manual");
-    // Reset daftar item agar tidak terbawa produk dari mode sebelumnya
     setItems([{ product_id: "", qty: 1, harga_jual: "" }]);
   };
 
@@ -123,7 +180,6 @@ export default function Penjualan() {
       const saleRef = doc(collection(db, "sales"));
       transaction.set(saleRef, { ...salePayload, created_at: serverTimestamp() });
 
-      // Jika transaksi adalah Barang Keluar, catat juga pergerakan fisiknya ke stock_logs
       if (salePayload.is_gratis) {
         for (const item of salePayload.items) {
           const logRef = doc(collection(db, "stock_logs"));
@@ -380,14 +436,36 @@ export default function Penjualan() {
     }
   };
 
+  // Filter berdasarkan Bulan terlebih dahulu
+  const monthSales = useMemo(() => {
+    if (!selectedMonth || selectedMonth === "ALL") return sales;
+    return sales.filter((s) => s.tanggal_jual && s.tanggal_jual.startsWith(selectedMonth));
+  }, [sales, selectedMonth]);
+
+  // Hitung jumlah per status pada bulan aktif untuk opsi dropdown
+  const statusCounts = useMemo(() => {
+    return {
+      all: monthSales.length,
+      lunas: monthSales.filter((s) => !s.is_gratis && s.status === "Lunas").length,
+      belum_lunas: monthSales.filter((s) => !s.is_gratis && s.status === "Belum Lunas").length,
+      cicilan: monthSales.filter((s) => !s.is_gratis && s.status === "Cicilan").length,
+      jual: monthSales.filter((s) => !s.is_gratis).length,
+      gratis: monthSales.filter((s) => Boolean(s.is_gratis)).length,
+    };
+  }, [monthSales]);
+
+  // Filter lanjutan berdasarkan menu dropdown status
   const filteredSales = useMemo(() => {
-    if (historyFilter === "jual") return sales.filter((s) => !s.is_gratis);
-    if (historyFilter === "gratis") return sales.filter((s) => Boolean(s.is_gratis));
-    return sales;
-  }, [sales, historyFilter]);
+    if (historyFilter === "lunas") return monthSales.filter((s) => !s.is_gratis && s.status === "Lunas");
+    if (historyFilter === "belum_lunas") return monthSales.filter((s) => !s.is_gratis && s.status === "Belum Lunas");
+    if (historyFilter === "cicilan") return monthSales.filter((s) => !s.is_gratis && s.status === "Cicilan");
+    if (historyFilter === "jual") return monthSales.filter((s) => !s.is_gratis);
+    if (historyFilter === "gratis") return monthSales.filter((s) => Boolean(s.is_gratis));
+    return monthSales;
+  }, [monthSales, historyFilter]);
 
   return (
-    <div className="space-y-6 pb-20">
+    <div className="space-y-5 pb-20">
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
         <div>
           <h1 className="text-xl font-bold text-slate-800">Penjualan & Penyaluran</h1>
@@ -411,21 +489,78 @@ export default function Penjualan() {
         )}
       </div>
 
-      {/* Dropdown Filter Riwayat */}
-      <div className="flex items-center justify-between gap-3 bg-white p-3 rounded-xl border border-slate-200">
-        <label htmlFor="historyFilterSelect" className="text-xs font-medium text-slate-600 flex items-center gap-1.5">
-          <Filter size={14} className="text-slate-400" /> Tampilkan Riwayat:
-        </label>
-        <select
-          id="historyFilterSelect"
-          value={historyFilter}
-          onChange={(e) => setHistoryFilter(e.target.value)}
-          className="border border-slate-200 rounded-lg px-3 py-1.5 text-xs font-semibold text-slate-700 bg-slate-50 focus:outline-none focus:border-emerald-500"
-        >
-          <option value="all">Semua ({sales.length})</option>
-          <option value="jual">Penjualan ({sales.filter((s) => !s.is_gratis).length})</option>
-          <option value="gratis">Barang Keluar ({sales.filter((s) => Boolean(s.is_gratis)).length})</option>
-        </select>
+      {/* Navigasi Halaman Per Bulan (<< Bulan Sebelumnya | Bulan Aktif | Bulan Berikutnya >>) */}
+      <div className="bg-white p-3 rounded-xl border border-slate-200 flex flex-wrap items-center justify-between gap-3">
+        <div className="flex items-center gap-1.5">
+          <button
+            type="button"
+            disabled={selectedMonth === "ALL" || !prevMonth}
+            onClick={() => prevMonth && setSelectedMonth(prevMonth)}
+            className="px-2.5 py-1.5 rounded-lg border border-slate-200 text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-40 disabled:cursor-not-allowed inline-flex items-center gap-1 transition"
+          >
+            <ChevronLeft size={15} />
+            <span>{prevMonth ? formatBulanTahunID(prevMonth) : "Sebelumnya"}</span>
+          </button>
+
+          <div className="px-3.5 py-1.5 rounded-lg bg-emerald-50 border border-emerald-200 text-emerald-900 text-xs font-bold inline-flex items-center gap-1.5">
+            <Calendar size={14} className="text-emerald-600" />
+            <span>
+              {selectedMonth === "ALL"
+                ? `Semua Bulan (${sales.length})`
+                : formatBulanTahunID(selectedMonth)}
+            </span>
+          </div>
+
+          <button
+            type="button"
+            disabled={selectedMonth === "ALL" || !nextMonth}
+            onClick={() => nextMonth && setSelectedMonth(nextMonth)}
+            className="px-2.5 py-1.5 rounded-lg border border-slate-200 text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-40 disabled:cursor-not-allowed inline-flex items-center gap-1 transition"
+          >
+            <span>{nextMonth ? formatBulanTahunID(nextMonth) : "Berikutnya"}</span>
+            <ChevronRight size={15} />
+          </button>
+        </div>
+
+        <div className="flex items-center gap-2 flex-wrap">
+          <button
+            type="button"
+            onClick={() =>
+              setSelectedMonth(
+                selectedMonth === "ALL"
+                  ? availableMonths[availableMonths.length - 1]
+                  : "ALL"
+              )
+            }
+            className={`px-3 py-1.5 rounded-lg text-xs font-semibold border transition ${
+              selectedMonth === "ALL"
+                ? "bg-slate-800 text-white border-slate-800"
+                : "bg-slate-50 text-slate-600 border-slate-200 hover:bg-slate-100"
+            }`}
+          >
+            {selectedMonth === "ALL" ? "Kembali Per Bulan" : "Semua Bulan"}
+          </button>
+
+          {/* Menu Dropdown Filter Status */}
+          <div className="flex items-center gap-1.5">
+            <label htmlFor="historyFilterSelect" className="text-xs font-medium text-slate-500 flex items-center gap-1">
+              <Filter size={13} /> Status:
+            </label>
+            <select
+              id="historyFilterSelect"
+              value={historyFilter}
+              onChange={(e) => setHistoryFilter(e.target.value)}
+              className="border border-slate-200 rounded-lg px-3 py-1.5 text-xs font-semibold text-slate-700 bg-slate-50 focus:outline-none focus:border-emerald-500"
+            >
+              <option value="all">Semua ({statusCounts.all})</option>
+              <option value="lunas">Lunas ({statusCounts.lunas})</option>
+              <option value="belum_lunas">Belum Lunas ({statusCounts.belum_lunas})</option>
+              <option value="cicilan">Cicilan ({statusCounts.cicilan})</option>
+              <option value="jual">Semua Penjualan ({statusCounts.jual})</option>
+              <option value="gratis">Barang Keluar ({statusCounts.gratis})</option>
+            </select>
+          </div>
+        </div>
       </div>
 
       {/* Tabel Riwayat Penjualan & Barang Keluar */}
@@ -435,9 +570,9 @@ export default function Penjualan() {
             <tr>
               <th className="p-3">Tanggal</th>
               <th className="p-3">Pembeli / Penerima & Barang</th>
-              <th className="p-3 text-right">Wajib Setor</th>
+              {isAdmin && <th className="p-3 text-right">Wajib Setor</th>}
               <th className="p-3 text-right">Tagihan</th>
-              <th className="p-3 text-right">Laba Bersih</th>
+              {isAdmin && <th className="p-3 text-right">Laba Bersih</th>}
               <th className="p-3 text-center">Status</th>
               {isAdmin && <th className="p-3 text-center">Aksi</th>}
             </tr>
@@ -445,8 +580,8 @@ export default function Penjualan() {
           <tbody className="divide-y">
             {filteredSales.length === 0 ? (
               <tr>
-                <td colSpan={isAdmin ? 7 : 6} className="p-6 text-center text-slate-400">
-                  Belum ada data transaksi pada kategori ini.
+                <td colSpan={isAdmin ? 7 : 4} className="p-6 text-center text-slate-400">
+                  Belum ada data transaksi pada periode & filter ini.
                 </td>
               </tr>
             ) : (
@@ -468,13 +603,15 @@ export default function Penjualan() {
                         {(s.items || []).map((i) => `${i.kode}×${i.qty}`).join(", ")}
                       </div>
                     </td>
-                    <td className="p-3 text-right font-medium">
-                      {isGratis ? (
-                        <span className="text-xs text-slate-400">Rp 0 (Non-Setor)</span>
-                      ) : (
-                        <span className="text-amber-700">Rp {(s.total_harga_asli || 0).toLocaleString("id-ID")}</span>
-                      )}
-                    </td>
+                    {isAdmin && (
+                      <td className="p-3 text-right font-medium">
+                        {isGratis ? (
+                          <span className="text-xs text-slate-400">Rp 0 (Non-Setor)</span>
+                        ) : (
+                          <span className="text-amber-700">Rp {(s.total_harga_asli || 0).toLocaleString("id-ID")}</span>
+                        )}
+                      </td>
+                    )}
                     <td className="p-3 text-right font-medium">
                       {isGratis ? (
                         <span className="text-xs text-slate-400">Rp 0</span>
@@ -482,13 +619,15 @@ export default function Penjualan() {
                         <>Rp {(s.total_tagihan || 0).toLocaleString("id-ID")}</>
                       )}
                     </td>
-                    <td className="p-3 text-right font-medium">
-                      {isGratis ? (
-                        <span className="text-xs text-slate-400">Rp 0</span>
-                      ) : (
-                        <span className="text-emerald-700">Rp {(s.keuntungan_bersih || 0).toLocaleString("id-ID")}</span>
-                      )}
-                    </td>
+                    {isAdmin && (
+                      <td className="p-3 text-right font-medium">
+                        {isGratis ? (
+                          <span className="text-xs text-slate-400">Rp 0</span>
+                        ) : (
+                          <span className="text-emerald-700">Rp {(s.keuntungan_bersih || 0).toLocaleString("id-ID")}</span>
+                        )}
+                      </td>
+                    )}
                     <td className="p-3 text-center">
                       {isGratis ? (
                         <span className="text-xs px-2.5 py-1 rounded-full font-medium bg-purple-100 text-purple-800">
@@ -538,7 +677,6 @@ export default function Penjualan() {
       {isAdmin && showAddModal && (
         <div className="fixed inset-0 bg-black/40 flex items-center justify-center p-4 z-50">
           <div className="bg-white rounded-2xl max-w-2xl w-full p-5 space-y-4 shadow-xl max-h-[90vh] overflow-y-auto">
-            {/* Header & Pemilih Mode Utama (Penjualan vs Barang Keluar) */}
             <div className="flex items-start justify-between gap-2 border-b pb-3">
               <div className="grid grid-cols-2 gap-2 flex-1 mr-2">
                 <button
@@ -577,7 +715,6 @@ export default function Penjualan() {
               </button>
             </div>
 
-            {/* Sub-tab Manual / Import WA khusus mode Penjualan */}
             {txMode === "jual" && (
               <div className="flex bg-slate-100 p-1 rounded-lg w-fit">
                 <button
@@ -653,7 +790,6 @@ export default function Penjualan() {
                   )}
                 </div>
 
-                {/* Daftar Barang (Terfilter otomatis sesuai mode: Berbayar vs Gratis) */}
                 <div className="space-y-2">
                   <div className="flex justify-between items-center">
                     <label className="text-xs font-semibold text-slate-700">

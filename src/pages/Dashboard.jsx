@@ -1,5 +1,5 @@
 import React, { useEffect, useState, useMemo } from "react";
-import { useNavigate } from "react-router-dom";
+import { useNavigate, useOutletContext } from "react-router-dom";
 import { db } from "../firebase";
 import { collection, onSnapshot } from "firebase/firestore";
 import {
@@ -36,6 +36,8 @@ const getProductImage = (product) => {
 
 export default function Dashboard() {
   const navigate = useNavigate();
+  const { isAdmin } = useOutletContext();
+
   const [products, setProducts] = useState([]);
   const [sales, setSales] = useState([]);
   const [logs, setLogs] = useState([]);
@@ -106,28 +108,32 @@ export default function Dashboard() {
     <div className="space-y-6 pb-20">
       <div>
         <h1 className="text-xl font-bold text-slate-800">Dashboard D'Magnus</h1>
-        <p className="text-sm text-slate-500">Karangdaleman • Ringkasan Stok, Setoran & Piutang</p>
+        <p className="text-sm text-slate-500">
+          Karangdaleman • {isAdmin ? "Ringkasan Stok, Setoran & Piutang" : "Ringkasan Stok & Piutang"}
+        </p>
       </div>
 
       {/* Kartu Keuangan Utama */}
-      <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-        {/* Wajib Bayar ke Toko (Harga Asli) */}
-        <div
-          onClick={() => navigate("/setoran")}
-          className="bg-amber-50 border border-amber-200 p-4 rounded-xl cursor-pointer hover:shadow-md transition"
-        >
-          <div className="flex items-center justify-between text-amber-800 text-xs font-medium mb-1">
-            <span>Wajib Setor ke Toko (Harga Asli)</span>
-            <Banknote size={16} />
+      <div className={`grid grid-cols-1 ${isAdmin ? "sm:grid-cols-2" : ""} gap-4`}>
+        {/* Wajib Bayar ke Toko (Harga Asli) - Hanya tampil saat Admin Login */}
+        {isAdmin && (
+          <div
+            onClick={() => navigate("/setoran")}
+            className="bg-amber-50 border border-amber-200 p-4 rounded-xl cursor-pointer hover:shadow-md transition"
+          >
+            <div className="flex items-center justify-between text-amber-800 text-xs font-medium mb-1">
+              <span>Wajib Setor ke Toko (Harga Asli)</span>
+              <Banknote size={16} />
+            </div>
+            <p className="text-xl font-bold text-amber-950">
+              Rp {sisaWajibSetor.toLocaleString("id-ID")}
+            </p>
+            <p className="text-[11px] text-amber-700 mt-1">
+              Terjual: Rp {totalWajibSetor.toLocaleString("id-ID")} • Disetor: Rp{" "}
+              {totalSudahDisetor.toLocaleString("id-ID")}
+            </p>
           </div>
-          <p className="text-xl font-bold text-amber-950">
-            Rp {sisaWajibSetor.toLocaleString("id-ID")}
-          </p>
-          <p className="text-[11px] text-amber-700 mt-1">
-            Terjual: Rp {totalWajibSetor.toLocaleString("id-ID")} • Disetor: Rp{" "}
-            {totalSudahDisetor.toLocaleString("id-ID")}
-          </p>
-        </div>
+        )}
 
         {/* Besaran Piutang (Klik menuju halaman Piutang) */}
         <div

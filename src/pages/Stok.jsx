@@ -27,6 +27,8 @@ import {
   Banknote,
   Filter,
   Image as ImageIcon,
+  ChevronLeft,
+  ChevronRight,
 } from "lucide-react";
 
 const DEFAULT_KATEGORI = ["Rokok", "Konektor", "Spoit", "Lainnya"];
@@ -64,12 +66,9 @@ const getProductImageUrl = (product) => {
   }
   const text = `${product.nama || ""} ${product.kode || ""} ${product.kategori || ""}`.toLowerCase();
 
-  // Gambar Rokok
   if (text.includes("altus")) return "/images/altus-white.jpg";
   if (text.includes("fortan")) return "/images/fortan-gold.jpg";
   if (text.includes("tani") || text.includes("madjoe")) return "/images/tani-madjoe.jpg";
-
-  // Gambar Spuit & Konektor
   if (text.includes("spuit") || text.includes("spoit")) return "/images/spuit.jpg";
   if (text.includes("konektor") && text.includes("kayu")) return "/images/konektor-kayu.jpg";
   if (text.includes("konektor") && text.includes("tanduk")) return "/images/konektor-tanduk.png";
@@ -79,7 +78,6 @@ const getProductImageUrl = (product) => {
 
 const todayStr = () => new Date().toISOString().split("T")[0];
 
-// Helper format tanggal YYYY-MM-DD -> "7 Desember 2026"
 const formatTanggalID = (dateStr) => {
   if (!dateStr || typeof dateStr !== "string") return dateStr || "Tanpa Tanggal";
   const parts = dateStr.split("-");
@@ -91,6 +89,13 @@ const formatTanggalID = (dateStr) => {
   return `${dayNum} ${NAMA_BULAN_ID[monthIdx]} ${year}`;
 };
 
+const formatBulanTahunID = (ym) => {
+  if (!ym || !ym.includes("-")) return ym || "-";
+  const [y, m] = ym.split("-");
+  const idx = parseInt(m, 10) - 1;
+  return `${NAMA_BULAN_ID[idx] || m} ${y}`;
+};
+
 export default function Stok() {
   const { isAdmin } = useOutletContext();
   const [products, setProducts] = useState([]);
@@ -98,7 +103,11 @@ export default function Stok() {
   const [categories, setCategories] = useState(DEFAULT_KATEGORI);
   const [loading, setLoading] = useState(true);
 
-  // Filter dropdown tanggal pada Tabel & Riwayat (null = belum diinisialisasi ke tanggal terbaru)
+  // Navigasi Halaman Per Bulan ("YYYY-MM" atau "ALL")
+  const [selectedMonth, setSelectedMonth] = useState("");
+  const [monthInitialized, setMonthInitialized] = useState(false);
+
+  // Filter dropdown tanggal spesifik di dalam bulan aktif
   const [selectedTableDate, setSelectedTableDate] = useState(null);
   const [selectedLogDate, setSelectedLogDate] = useState(null);
   const [previewImage, setPreviewImage] = useState(null);
@@ -139,7 +148,7 @@ export default function Stok() {
 
     const qLogs = query(collection(db, "stock_logs"), orderBy("tanggal", "desc"));
     const unsubLogs = onSnapshot(qLogs, (snap) => {
-      setLogs(snap.docs.slice(0, 200).map((d) => ({ id: d.id, ...d.data() })));
+      setLogs(snap.docs.slice(0, 300).map((d) => ({ id: d.id, ...d.data() })));
     });
 
     const unsubCat = onSnapshot(doc(db, "settings", "categories"), (snap) => {
@@ -155,7 +164,48 @@ export default function Stok() {
     };
   }, []);
 
-  // Daftar gelombang stok masuk yang sudah ada untuk produk tertentu (urut lama ke baru)
+  // Riwayat aktif (hanya untuk produk yang masih ada)
+  const activeLogs = useMemo(() => {
+    const activeIds = new Set(products.map((p) => p.id));
+    return logs.filter((log) => activeIds.has(log.product_id));
+  }, [logs, products]);
+
+  // Daftar bulan unik terurut kronologis (lama -> baru) untuk navigasi << Bulan >>
+  const availableMonths = useMemo(() => {
+    const monthSet = new Set();
+    monthSet.add(todayStr().slice(0, 7));
+    activeLogs.forEach((l) => {
+      if (l.tanggal && l.tanggal.length >= 7) {
+        monthSet.add(l.tanggal.slice(0, 7));
+      }
+    });
+    return Array.from(monthSet).sort((a, b) => a.localeCompare(b));
+  }, [activeLogs]);
+
+  useEffect(() => {
+    if (!monthInitialized && availableMonths.length > 0) {
+      const latestLogMonth = activeLogs.find(
+        (l) => l.tanggal && l.tanggal.length >= 7
+      )?.tanggal.slice(0, 7);
+      setSelectedMonth(latestLogMonth || availableMonths[availableMonths.length - 1]);
+      setMonthInitialized(true);
+    }
+  }, [availableMonths, activeLogs, monthInitialized]);
+
+  const currentMonthIdx = availableMonths.indexOf(selectedMonth);
+  const prevMonth = currentMonthIdx > 0 ? availableMonths[currentMonthIdx - 1] : null;
+  const nextMonth =
+    currentMonthIdx >= 0 && currentMonthIdx < availableMonths.length - 1
+      ? availableMonths[currentMonthIdx + 1]
+      : null;
+
+  // Filter log berdasarkan bulan aktif
+  const monthLogs = useMemo(() => {
+    if (!selectedMonth || selectedMonth === "ALL") return activeLogs;
+    return activeLogs.filter((l) => l.tanggal && l.tanggal.startsWith(selectedMonth));
+  }, [activeLogs, selectedMonth]);
+
+  // Daftar gelombang stok masuk yang sudah ada untuk produk tertentu
   const selectedProdBatches = useMemo(() => {
     if (!selectedProd) return [];
     const prodMasukLogs = logs
@@ -184,7 +234,6 @@ export default function Stok() {
     return Array.from(map.values());
   }, [logs, selectedProd]);
 
-  // Daftar gelombang stok global (urut lama ke baru)
   const globalBatches = useMemo(() => {
     const masukLogs = logs
       .filter((l) => l.tipe === "masuk")
@@ -320,9 +369,7 @@ export default function Stok() {
 
   const openAdjustModal = (prod) => {
     const prodIsGratis = Boolean(prod.is_gratis || (prod.harga_asli || 0) === 0);
-    const prodMasukLogs = logs.filter(
-      (l) => l.product_id === prod.id && l.tipe === "masuk"
-    );
+    const prodMasukLogs = logs.filter((l) => l.product_id === prod.id && l.tipe === "masuk");
 
     let maxNum = 0;
     const uniqueKeys = new Set();
@@ -399,16 +446,10 @@ export default function Stok() {
     }
   };
 
-  // Riwayat aktif (hanya untuk produk yang masih ada)
-  const activeLogs = useMemo(() => {
-    const activeIds = new Set(products.map((p) => p.id));
-    return logs.filter((log) => activeIds.has(log.product_id));
-  }, [logs, products]);
-
-  // Daftar tanggal unik TERURUT DARI LAMA KE BARU (ascending)
+  // Daftar tanggal unik pada bulan aktif (urut lama -> baru)
   const availableLogDates = useMemo(() => {
     const countMap = new Map();
-    activeLogs.forEach((log) => {
+    monthLogs.forEach((log) => {
       const tgl = log.tanggal || "Tanpa Tanggal";
       countMap.set(tgl, (countMap.get(tgl) || 0) + 1);
     });
@@ -418,60 +459,79 @@ export default function Stok() {
         tanggal,
         label: `${formatTanggalID(tanggal)} (${count} aktivitas)`,
       }));
-  }, [activeLogs]);
+  }, [monthLogs]);
 
-  // Tanggal stok paling baru (elemen terakhir dari daftar urut lama -> baru)
   const latestLogDate = useMemo(() => {
     if (availableLogDates.length === 0) return "all";
     return availableLogDates[availableLogDates.length - 1].tanggal;
   }, [availableLogDates]);
 
-  // Set default tampilan otomatis pada tanggal stok terbaru saat data tersedia
+  // Saat berpindah bulan, reset filter tanggal ke tanggal terbaru bulan tsb (atau "all")
   useEffect(() => {
     if (availableLogDates.length === 0) {
-      if (selectedTableDate === null) setSelectedTableDate("all");
-      if (selectedLogDate === null) setSelectedLogDate("all");
+      setSelectedTableDate("all");
+      setSelectedLogDate("all");
       return;
     }
-
-    if (
-      selectedTableDate === null ||
-      (selectedTableDate !== "all" &&
-        !availableLogDates.some((d) => d.tanggal === selectedTableDate))
-    ) {
-      setSelectedTableDate(latestLogDate);
-    }
-
-    if (
-      selectedLogDate === null ||
-      (selectedLogDate !== "all" &&
-        !availableLogDates.some((d) => d.tanggal === selectedLogDate))
-    ) {
-      setSelectedLogDate(latestLogDate);
-    }
-  }, [availableLogDates, latestLogDate, selectedTableDate, selectedLogDate]);
+    setSelectedTableDate(latestLogDate);
+    setSelectedLogDate(latestLogDate);
+  }, [selectedMonth, latestLogDate, availableLogDates.length]);
 
   const effectiveTableDate = selectedTableDate || "all";
   const effectiveLogDate = selectedLogDate || "all";
 
-  // Data produk untuk Tabel Daftar Stok berdasarkan filter tanggal yang dipilih
+  // Data produk untuk Tabel Daftar Stok berdasarkan bulan & tanggal yang dipilih
   const displayedProducts = useMemo(() => {
     if (effectiveTableDate === "all") {
-      return products.map((p) => {
-        const prodMasukLogs = activeLogs.filter(
-          (l) => l.product_id === p.id && l.tipe === "masuk"
-        );
-        const latestMasuk = prodMasukLogs[0] || null;
-        return {
-          ...p,
-          resolvedImage: getProductImageUrl(p),
-          latestMasuk,
-          dateStats: null,
-        };
+      if (!selectedMonth || selectedMonth === "ALL") {
+        return products.map((p) => {
+          const prodMasukLogs = activeLogs.filter(
+            (l) => l.product_id === p.id && l.tipe === "masuk"
+          );
+          const latestMasuk = prodMasukLogs[0] || null;
+          return {
+            ...p,
+            resolvedImage: getProductImageUrl(p),
+            latestMasuk,
+            dateStats: null,
+          };
+        });
+      }
+
+      // Semua tanggal dalam bulan tertentu
+      const statsByProdId = new Map();
+      monthLogs.forEach((l) => {
+        if (!statsByProdId.has(l.product_id)) {
+          statsByProdId.set(l.product_id, {
+            masukQty: 0,
+            keluarQty: 0,
+            batchLabels: new Set(),
+          });
+        }
+        const stat = statsByProdId.get(l.product_id);
+        if (l.tipe === "masuk") stat.masukQty += Number(l.qty) || 0;
+        else stat.keluarQty += Number(l.qty) || 0;
+        if (l.batch_label) stat.batchLabels.add(l.batch_label);
       });
+
+      return products
+        .filter((p) => statsByProdId.has(p.id))
+        .map((p) => {
+          const stat = statsByProdId.get(p.id);
+          return {
+            ...p,
+            resolvedImage: getProductImageUrl(p),
+            latestMasuk: null,
+            dateStats: {
+              masukQty: stat.masukQty,
+              keluarQty: stat.keluarQty,
+              batchText: Array.from(stat.batchLabels).join(", "),
+            },
+          };
+        });
     }
 
-    const logsOnDate = activeLogs.filter(
+    const logsOnDate = monthLogs.filter(
       (l) => (l.tanggal || "Tanpa Tanggal") === effectiveTableDate
     );
     const statsByProdId = new Map();
@@ -508,13 +568,13 @@ export default function Stok() {
           },
         };
       });
-  }, [products, activeLogs, effectiveTableDate]);
+  }, [products, activeLogs, monthLogs, selectedMonth, effectiveTableDate]);
 
   const groupedLogs = useMemo(() => {
     const filtered =
       effectiveLogDate === "all"
-        ? activeLogs
-        : activeLogs.filter((log) => (log.tanggal || "Tanpa Tanggal") === effectiveLogDate);
+        ? monthLogs
+        : monthLogs.filter((log) => (log.tanggal || "Tanpa Tanggal") === effectiveLogDate);
 
     const sortedFiltered = [...filtered].sort((a, b) =>
       (a.tanggal || "").localeCompare(b.tanggal || "")
@@ -526,10 +586,10 @@ export default function Stok() {
       acc[tgl].push(log);
       return acc;
     }, {});
-  }, [activeLogs, effectiveLogDate]);
+  }, [monthLogs, effectiveLogDate]);
 
   const totalNilaiStok = useMemo(() => {
-    if (effectiveTableDate === "all") {
+    if (effectiveTableDate === "all" && (!selectedMonth || selectedMonth === "ALL")) {
       return products.reduce((acc, p) => {
         if (p.is_gratis) return acc;
         return acc + (p.stok_saat_ini || 0) * (p.harga_asli || 0);
@@ -538,13 +598,15 @@ export default function Stok() {
 
     return displayedProducts.reduce((acc, p) => {
       if (p.is_gratis) return acc;
-      const qtyOnDate = p.dateStats ? p.dateStats.masukQty : 0;
-      return acc + qtyOnDate * (p.harga_asli || 0);
+      const qtyOnPeriod = p.dateStats ? p.dateStats.masukQty : 0;
+      return acc + qtyOnPeriod * (p.harga_asli || 0);
     }, 0);
-  }, [products, displayedProducts, effectiveTableDate]);
+  }, [products, displayedProducts, selectedMonth, effectiveTableDate]);
+
+  const isAllMasterMode = effectiveTableDate === "all" && (!selectedMonth || selectedMonth === "ALL");
 
   return (
-    <div className="space-y-6 pb-20">
+    <div className="space-y-5 pb-20">
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
         <div>
           <h1 className="text-xl font-bold text-slate-800">Stok Barang — D'Magnus</h1>
@@ -553,8 +615,10 @@ export default function Stok() {
         <div className="flex items-center gap-3">
           <div className="bg-emerald-50 border border-emerald-200 px-3.5 py-2 rounded-xl">
             <p className="text-[11px] text-emerald-700">
-              {effectiveTableDate === "all"
+              {isAllMasterMode
                 ? "Nilai Sisa Stok (Harga Asli)"
+                : effectiveTableDate === "all"
+                ? `Nilai Stok Masuk (${formatBulanTahunID(selectedMonth)})`
                 : `Nilai Stok Masuk (${formatTanggalID(effectiveTableDate)})`}
             </p>
             <p className="text-base font-bold text-emerald-900">Rp {totalNilaiStok.toLocaleString("id-ID")}</p>
@@ -570,20 +634,60 @@ export default function Stok() {
         </div>
       </div>
 
-      {/* Filter Dropdown Tanggal untuk Tabel Daftar Stok (Urut Lama -> Baru, Default Terbaru) */}
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 bg-white p-3 rounded-xl border border-slate-200">
-        <div className="flex items-center gap-2 text-xs font-medium text-slate-600">
-          <Filter size={14} className="text-slate-400" />
-          <span>
-            {effectiveTableDate === "all"
-              ? `Menampilkan Semua Master Stok (${displayedProducts.length} produk)`
-              : `Stok Tanggal: ${formatTanggalID(effectiveTableDate)} (${displayedProducts.length} produk)`}
-          </span>
+      {/* Navigasi Halaman Per Bulan + Filter Dropdown Tanggal */}
+      <div className="bg-white p-3 rounded-xl border border-slate-200 flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+        <div className="flex flex-wrap items-center gap-1.5">
+          <button
+            type="button"
+            disabled={selectedMonth === "ALL" || !prevMonth}
+            onClick={() => prevMonth && setSelectedMonth(prevMonth)}
+            className="px-2.5 py-1.5 rounded-lg border border-slate-200 text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-40 disabled:cursor-not-allowed inline-flex items-center gap-1 transition"
+          >
+            <ChevronLeft size={15} />
+            <span>{prevMonth ? formatBulanTahunID(prevMonth) : "Sebelumnya"}</span>
+          </button>
+
+          <div className="px-3.5 py-1.5 rounded-lg bg-emerald-50 border border-emerald-200 text-emerald-900 text-xs font-bold inline-flex items-center gap-1.5">
+            <Calendar size={14} className="text-emerald-600" />
+            <span>
+              {selectedMonth === "ALL"
+                ? `Semua Bulan (${products.length} Produk)`
+                : formatBulanTahunID(selectedMonth)}
+            </span>
+          </div>
+
+          <button
+            type="button"
+            disabled={selectedMonth === "ALL" || !nextMonth}
+            onClick={() => nextMonth && setSelectedMonth(nextMonth)}
+            className="px-2.5 py-1.5 rounded-lg border border-slate-200 text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-40 disabled:cursor-not-allowed inline-flex items-center gap-1 transition"
+          >
+            <span>{nextMonth ? formatBulanTahunID(nextMonth) : "Berikutnya"}</span>
+            <ChevronRight size={15} />
+          </button>
+
+          <button
+            type="button"
+            onClick={() =>
+              setSelectedMonth(
+                selectedMonth === "ALL"
+                  ? availableMonths[availableMonths.length - 1]
+                  : "ALL"
+              )
+            }
+            className={`px-3 py-1.5 rounded-lg text-xs font-semibold border transition ${
+              selectedMonth === "ALL"
+                ? "bg-slate-800 text-white border-slate-800"
+                : "bg-slate-50 text-slate-600 border-slate-200 hover:bg-slate-100"
+            }`}
+          >
+            {selectedMonth === "ALL" ? "Per Bulan" : "Semua Bulan"}
+          </button>
         </div>
 
         <div className="flex items-center gap-2">
-          <label htmlFor="filterTableDate" className="text-xs text-slate-500 shrink-0">
-            Tanggal Stok:
+          <label htmlFor="filterTableDate" className="text-xs text-slate-500 flex items-center gap-1 shrink-0">
+            <Filter size={13} /> Tanggal:
           </label>
           <select
             id="filterTableDate"
@@ -595,7 +699,11 @@ export default function Stok() {
             }}
             className="border border-slate-200 rounded-lg px-3 py-1.5 text-xs font-semibold text-slate-700 bg-slate-50 focus:outline-none focus:border-emerald-500"
           >
-            <option value="all">Semua Tanggal (Master Stok)</option>
+            <option value="all">
+              {selectedMonth === "ALL"
+                ? "Semua Tanggal (Master Stok)"
+                : `Semua Tanggal (${formatBulanTahunID(selectedMonth)})`}
+            </option>
             {availableLogDates.map((d) => (
               <option key={d.tanggal} value={d.tanggal}>
                 {d.label}
@@ -606,7 +714,7 @@ export default function Stok() {
         </div>
       </div>
 
-      {/* Tabel Daftar Stok (dengan Foto Semua Produk: Rokok, Spuit & Konektor) */}
+      {/* Tabel Daftar Stok */}
       <div className="bg-white rounded-xl border border-slate-200 overflow-x-auto">
         <table className="w-full text-sm text-left">
           <thead className="bg-slate-50 text-slate-600 border-b">
@@ -615,10 +723,10 @@ export default function Stok() {
               <th className="p-3">Produk, Kategori & Jenis</th>
               <th className="p-3 text-right">Harga Asli</th>
               <th className="p-3 text-center">
-                {effectiveTableDate === "all" ? "Sisa Stok" : "Pergerakan & Sisa"}
+                {isAllMasterMode ? "Sisa Stok" : "Pergerakan & Sisa"}
               </th>
               <th className="p-3 text-right">
-                {effectiveTableDate === "all" ? "Nilai Stok" : "Nilai Masuk Tgl Ini"}
+                {isAllMasterMode ? "Nilai Stok" : "Nilai Masuk"}
               </th>
               {isAdmin && <th className="p-3 text-center">Aksi</th>}
             </tr>
@@ -629,18 +737,17 @@ export default function Stok() {
             ) : displayedProducts.length === 0 ? (
               <tr>
                 <td colSpan={isAdmin ? 6 : 5} className="p-4 text-center text-slate-400">
-                  {effectiveTableDate === "all"
+                  {isAllMasterMode
                     ? "Belum ada produk."
-                    : `Tidak ada aktivitas stok pada ${formatTanggalID(effectiveTableDate)}.`}
+                    : `Tidak ada aktivitas stok pada periode ini.`}
                 </td>
               </tr>
             ) : (
               displayedProducts.map((p) => {
                 const isGratis = Boolean(p.is_gratis || (p.harga_asli || 0) === 0);
-                const nilaiTampil =
-                  effectiveTableDate === "all"
-                    ? (p.stok_saat_ini || 0) * (p.harga_asli || 0)
-                    : (p.dateStats?.masukQty || 0) * (p.harga_asli || 0);
+                const nilaiTampil = isAllMasterMode
+                  ? (p.stok_saat_ini || 0) * (p.harga_asli || 0)
+                  : (p.dateStats?.masukQty || 0) * (p.harga_asli || 0);
 
                 return (
                   <tr key={p.id} className="hover:bg-slate-50">
@@ -689,12 +796,12 @@ export default function Stok() {
                                 Reguler
                               </span>
                             )}
-                            {effectiveTableDate === "all" && p.latestMasuk && (
+                            {isAllMasterMode && p.latestMasuk && (
                               <span className="text-[11px] px-2 py-0.5 rounded-full bg-blue-50 text-blue-700 font-medium">
                                 {p.latestMasuk.batch_label || "Stok 1"} • {formatTanggalID(p.latestMasuk.tanggal)}
                               </span>
                             )}
-                            {effectiveTableDate !== "all" && p.dateStats?.batchText && (
+                            {!isAllMasterMode && p.dateStats?.batchText && (
                               <span className="text-[11px] px-2 py-0.5 rounded-full bg-blue-50 text-blue-700 font-medium">
                                 {p.dateStats.batchText}
                               </span>
@@ -711,7 +818,7 @@ export default function Stok() {
                       )}
                     </td>
                     <td className="p-3 text-center">
-                      {effectiveTableDate !== "all" && p.dateStats && (
+                      {!isAllMasterMode && p.dateStats && (
                         <div className="flex items-center justify-center gap-1 mb-1">
                           {p.dateStats.masukQty > 0 && (
                             <span className="text-[11px] font-semibold px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-800">
@@ -726,7 +833,7 @@ export default function Stok() {
                         </div>
                       )}
                       <div className="font-bold">
-                        {effectiveTableDate !== "all" && (
+                        {!isAllMasterMode && (
                           <span className="font-normal text-xs text-slate-500 mr-1">Sisa:</span>
                         )}
                         {p.stok_saat_ini}{" "}
@@ -780,11 +887,12 @@ export default function Stok() {
         </table>
       </div>
 
-      {/* Riwayat Stok dengan Dropdown Filter Tanggal Indonesia (Urut Lama -> Baru) */}
+      {/* Riwayat Stok */}
       <div className="bg-white rounded-xl border border-slate-200 p-4 space-y-4">
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
           <h3 className="font-semibold text-slate-800 flex items-center gap-2 text-sm">
-            <Calendar size={16} className="text-slate-500" /> Riwayat Stok
+            <Calendar size={16} className="text-slate-500" /> Riwayat Stok{" "}
+            {selectedMonth !== "ALL" ? `(${formatBulanTahunID(selectedMonth)})` : ""}
           </h3>
 
           {availableLogDates.length > 0 && (
@@ -799,7 +907,7 @@ export default function Stok() {
                 className="border border-slate-200 rounded-lg px-3 py-1.5 text-xs font-medium text-slate-700 bg-slate-50 focus:outline-none focus:border-emerald-500"
               >
                 <option value="all">
-                  Semua Tanggal ({activeLogs.length} aktivitas)
+                  Semua Tanggal ({monthLogs.length} aktivitas)
                 </option>
                 {availableLogDates.map((d) => (
                   <option key={d.tanggal} value={d.tanggal}>
@@ -813,7 +921,7 @@ export default function Stok() {
         </div>
 
         {Object.keys(groupedLogs).length === 0 ? (
-          <p className="text-sm text-slate-400">Belum ada riwayat stok.</p>
+          <p className="text-sm text-slate-400">Belum ada riwayat stok pada periode ini.</p>
         ) : (
           Object.entries(groupedLogs).map(([tanggal, items]) => (
             <div key={tanggal} className="border border-slate-200 rounded-xl overflow-hidden">
