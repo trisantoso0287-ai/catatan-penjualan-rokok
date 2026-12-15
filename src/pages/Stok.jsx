@@ -107,9 +107,9 @@ export default function Stok() {
   const [selectedMonth, setSelectedMonth] = useState("");
   const [monthInitialized, setMonthInitialized] = useState(false);
 
-  // Filter dropdown tanggal spesifik di dalam bulan aktif
-  const [selectedTableDate, setSelectedTableDate] = useState(null);
-  const [selectedLogDate, setSelectedLogDate] = useState(null);
+  // Filter dropdown tanggal spesifik di dalam bulan aktif (default: "all" / Semua Tanggal)
+  const [selectedTableDate, setSelectedTableDate] = useState("all");
+  const [selectedLogDate, setSelectedLogDate] = useState("all");
   const [previewImage, setPreviewImage] = useState(null);
 
   const [showAddModal, setShowAddModal] = useState(false);
@@ -466,16 +466,11 @@ export default function Stok() {
     return availableLogDates[availableLogDates.length - 1].tanggal;
   }, [availableLogDates]);
 
-  // Saat berpindah bulan, reset filter tanggal ke tanggal terbaru bulan tsb (atau "all")
+ // Saat berpindah bulan, reset filter tanggal ke "all" (Semua Tanggal)
   useEffect(() => {
-    if (availableLogDates.length === 0) {
-      setSelectedTableDate("all");
-      setSelectedLogDate("all");
-      return;
-    }
-    setSelectedTableDate(latestLogDate);
-    setSelectedLogDate(latestLogDate);
-  }, [selectedMonth, latestLogDate, availableLogDates.length]);
+    setSelectedTableDate("all");
+    setSelectedLogDate("all");
+  }, [selectedMonth]);
 
   const effectiveTableDate = selectedTableDate || "all";
   const effectiveLogDate = selectedLogDate || "all";

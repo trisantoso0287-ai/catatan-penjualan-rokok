@@ -103,14 +103,20 @@ export default function Laporan() {
     });
   }, [products, sales, stockLogs]);
 
-  // Pisahkan produk berbayar (memiliki nilai penjualan) vs produk gratis
+  // Pisahkan produk berbayar vs produk gratis (hanya yang sisa stoknya > 0)
   const paidSummary = useMemo(
-    () => allProductSummary.filter((p) => !p.isFreeProd),
+    () =>
+      allProductSummary.filter(
+        (p) => !p.isFreeProd && (Number(p.stok_saat_ini) || 0) > 0
+      ),
     [allProductSummary]
   );
 
   const freeSummary = useMemo(
-    () => allProductSummary.filter((p) => p.isFreeProd),
+    () =>
+      allProductSummary.filter(
+        (p) => p.isFreeProd && (Number(p.stok_saat_ini) || 0) > 0
+      ),
     [allProductSummary]
   );
 

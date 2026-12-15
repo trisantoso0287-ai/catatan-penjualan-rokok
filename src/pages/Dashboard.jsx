@@ -96,6 +96,7 @@ export default function Dashboard() {
       });
 
     return [...products]
+      .filter((p) => (Number(p.stok_saat_ini) || 0) > 0)
       .sort((a, b) => (a.kode || "").localeCompare(b.kode || ""))
       .map((p) => {
         const terjual = soldMap[p.id] || 0;
