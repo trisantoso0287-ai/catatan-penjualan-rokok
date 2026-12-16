@@ -126,14 +126,20 @@ export default function Penjualan() {
       ? availableMonths[currentMonthIdx + 1]
       : null;
 
-  // Pisahkan produk berbayar vs gratis
+  // Pisahkan produk berbayar vs gratis (hanya yang sisa stoknya > 0)
   const paidProducts = useMemo(
-    () => products.filter((p) => !p.is_gratis && (Number(p.harga_asli) || 0) > 0),
+    () =>
+      products.filter(
+        (p) => !p.is_gratis && (Number(p.harga_asli) || 0) > 0 && (Number(p.stok_saat_ini) || 0) > 0
+      ),
     [products]
   );
 
   const freeProducts = useMemo(
-    () => products.filter((p) => Boolean(p.is_gratis) || (Number(p.harga_asli) || 0) === 0),
+    () =>
+      products.filter(
+        (p) => (Boolean(p.is_gratis) || (Number(p.harga_asli) || 0) === 0) && (Number(p.stok_saat_ini) || 0) > 0
+      ),
     [products]
   );
 
@@ -811,8 +817,8 @@ export default function Penjualan() {
                   {availableModalProducts.length === 0 && (
                     <p className="text-xs text-amber-700 bg-amber-50 border border-amber-200 px-3 py-2 rounded-lg">
                       {txMode === "gratis"
-                        ? "Belum ada produk dengan jenis Stok Gratis / Bonus di menu Stok."
-                        : "Belum ada produk berbayar (dengan harga asli) di menu Stok."}
+                        ? "Belum ada produk Stok Gratis / Bonus dengan sisa stok > 0 di menu Stok."
+                        : "Belum ada produk berbayar dengan sisa stok > 0 di menu Stok."}
                     </p>
                   )}
 
