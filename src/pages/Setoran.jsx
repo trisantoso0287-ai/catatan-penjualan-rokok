@@ -116,7 +116,12 @@ export default function Setoran() {
       }
     });
     sales.forEach((s) => {
-      if (!s.is_gratis && s.tanggal_jual && s.tanggal_jual.length >= 7) {
+      if (
+        !s.is_gratis &&
+        s.status === "Lunas" &&
+        s.tanggal_jual &&
+        s.tanggal_jual.length >= 7
+      ) {
         monthSet.add(s.tanggal_jual.slice(0, 7));
       }
     });
@@ -159,7 +164,7 @@ export default function Setoran() {
     // 1. Akumulasi seluruh barang berbayar yang keluar/terjual (abaikan status lunas/belum lunas)
     const soldMap = {};
     sales.forEach((s) => {
-      if (s.is_gratis) return;
+      if (s.is_gratis || s.status !== "Lunas") return;
 
       // Jika memakai mode cutoff setoran lama tanpa item, hanya hitung penjualan setelah setoran terakhir
       if (hasLegacyGlobalDeposit && cutoffDate) {
@@ -232,13 +237,12 @@ export default function Setoran() {
   }, [sales, deposits, products]);
 
   // Metrik keseluruhan (semua waktu)
+  // Metrik keseluruhan (semua waktu - hanya transaksi berbayar yang sudah Lunas)
   const totalWajibSetorAll = useMemo(
     () =>
-      sales.reduce(
-        (sum, s) =>
-          s.is_gratis ? sum : sum + (Number(s.total_harga_asli) || 0),
-        0
-      ),
+      sales
+        .filter((s) => !s.is_gratis && s.status === "Lunas")
+        .reduce((sum, s) => sum + (Number(s.total_harga_asli) || 0), 0),
     [sales]
   );
 
@@ -352,7 +356,7 @@ export default function Setoran() {
       <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
         <div className="bg-amber-50 p-4 rounded-xl border border-amber-200">
           <p className="text-xs text-amber-800 font-medium">
-            Siap Disetor (Barang Keluar Terbaru)
+            Siap Disetor (Terjual Lunas Terbaru)
           </p>
           <p className="text-lg font-bold text-amber-950 mt-0.5">
             Rp {readyToDeposit.totalNominal.toLocaleString("id-ID")}

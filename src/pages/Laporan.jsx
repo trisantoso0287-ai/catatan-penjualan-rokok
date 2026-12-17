@@ -5,6 +5,13 @@ import { collection, onSnapshot } from "firebase/firestore";
 import { toJpeg } from "html-to-image";
 import { ImageDown, Printer, FileText, Wallet, Gift, Users } from "lucide-react";
 
+const getTimestampMs = (ts) => {
+  if (!ts) return 0;
+  if (typeof ts.toMillis === "function") return ts.toMillis();
+  if (ts.seconds) return ts.seconds * 1000;
+  return 0;
+};
+
 export default function Laporan() {
   const { isAdmin } = useOutletContext();
   const [products, setProducts] = useState([]);
@@ -45,24 +52,30 @@ export default function Laporan() {
       const isFreeProd = Boolean(p.is_gratis || (Number(p.harga_asli) || 0) === 0);
       const hargaAsli = isFreeProd ? 0 : Number(p.harga_asli) || 0;
 
-      let qtyTerjual = 0;
-      let totalHargaAsli = 0;
+      let qtyTerjualLunas = 0;
+      let qtyBelumLunas = 0;
+      let totalHargaAsliLunas = 0;
       let qtyKeluarGratisFromSales = 0;
 
       sales.forEach((s) => {
         const isGratisTx = Boolean(s.is_gratis);
+        const isLunas = s.status === "Lunas";
         (s.items || []).forEach((it) => {
           if (it.product_id === p.id) {
             const qty = Number(it.qty) || 0;
             if (isGratisTx) {
               qtyKeluarGratisFromSales += qty;
+            } else if (isLunas) {
+              qtyTerjualLunas += qty;
+              totalHargaAsliLunas += Number(it.subtotal_asli) || qty * hargaAsli;
             } else {
-              qtyTerjual += qty;
-              totalHargaAsli += Number(it.subtotal_asli) || qty * hargaAsli;
+              qtyBelumLunas += qty;
             }
           }
         });
       });
+
+      const qtyTerjual = qtyTerjualLunas + qtyBelumLunas;
 
       let totalMasukLogs = 0;
       let qtyKeluarManualLogs = 0;
@@ -90,15 +103,20 @@ export default function Laporan() {
           ? totalMasukLogs
           : sisaStok + qtyTerjual + qtyKeluarGratis + qtyReturRusakLogs;
 
+      const sisaStokTermasukCicil = Math.max(0, stokAwal - qtyTerjualLunas);
+
       return {
         ...p,
         isFreeProd,
         harga_asli: hargaAsli,
         stokAwal,
         qtyTerjual,
+        qtyTerjualLunas,
+        qtyBelumLunas,
         qtyKeluarGratis,
-        totalHargaAsli,
-        nilaiSisaStok: sisaStok * hargaAsli,
+        sisaStokTermasukCicil,
+        totalHargaAsli: totalHargaAsliLunas,
+        nilaiSisaStok: sisaStokTermasukCicil * hargaAsli,
       };
     });
   }, [products, sales, stockLogs]);
@@ -157,12 +175,72 @@ export default function Laporan() {
     return rows.sort((a, b) => (b.tanggal || "").localeCompare(a.tanggal || ""));
   }, [sales, stockLogs]);
 
-  const totalWajibSetor = sales.reduce(
-    (sum, s) => (s.is_gratis ? sum : sum + (Number(s.total_harga_asli) || 0)),
-    0
-  );
+  const totalWajibSetor = useMemo(() => {
+    const hasLegacyGlobalDeposit = deposits.some(
+      (d) => !Array.isArray(d.items) || d.items.length === 0
+    );
+
+    let cutoffDate = "";
+    let cutoffCreatedMs = 0;
+    if (hasLegacyGlobalDeposit && deposits.length > 0) {
+      const sortedDeps = [...deposits].sort((a, b) => {
+        const cmp = (b.tanggal || "").localeCompare(a.tanggal || "");
+        if (cmp !== 0) return cmp;
+        return getTimestampMs(b.created_at) - getTimestampMs(a.created_at);
+      });
+      cutoffDate = sortedDeps[0].tanggal || "";
+      cutoffCreatedMs = getTimestampMs(sortedDeps[0].created_at);
+    }
+
+    const soldMap = {};
+    sales.forEach((s) => {
+      if (s.is_gratis || s.status !== "Lunas") return;
+
+      if (hasLegacyGlobalDeposit && cutoffDate) {
+        if ((s.tanggal_jual || "") < cutoffDate) return;
+        if ((s.tanggal_jual || "") === cutoffDate && cutoffCreatedMs > 0) {
+          const saleMs = getTimestampMs(s.created_at);
+          if (saleMs > 0 && saleMs <= cutoffCreatedMs) return;
+        }
+      }
+
+      (s.items || []).forEach((it) => {
+        const pid = it.product_id || it.kode;
+        if (!pid) return;
+        const prodMaster = products.find((p) => p.id === it.product_id);
+        const hargaAsli =
+          Number(it.harga_asli_locked) ||
+          Number(prodMaster?.harga_asli) ||
+          0;
+        if (hargaAsli <= 0) return;
+
+        if (!soldMap[pid]) {
+          soldMap[pid] = { harga_asli: hargaAsli, sold_qty: 0 };
+        }
+        soldMap[pid].sold_qty += Number(it.qty) || 0;
+      });
+    });
+
+    const depositedQtyMap = {};
+    if (!hasLegacyGlobalDeposit) {
+      deposits.forEach((d) => {
+        (d.items || []).forEach((it) => {
+          const pid = it.product_id || it.kode;
+          if (!pid) return;
+          depositedQtyMap[pid] =
+            (depositedQtyMap[pid] || 0) + (Number(it.qty) || 0);
+        });
+      });
+    }
+
+    return Object.entries(soldMap).reduce((sum, [pid, info]) => {
+      const alreadyDeposited = depositedQtyMap[pid] || 0;
+      const remainingQty = Math.max(0, info.sold_qty - alreadyDeposited);
+      return sum + remainingQty * info.harga_asli;
+    }, 0);
+  }, [sales, deposits, products]);
+
   const totalSudahDisetor = deposits.reduce((sum, d) => sum + (Number(d.nominal) || 0), 0);
-  const sisaSetor = Math.max(0, totalWajibSetor - totalSudahDisetor);
   const totalNilaiSisaStok = paidSummary.reduce((sum, p) => sum + p.nilaiSisaStok, 0);
 
   const daftarUtang = sales.filter((s) => !s.is_gratis && s.status !== "Lunas");
@@ -269,17 +347,19 @@ export default function Laporan() {
                       <th className="p-2">Kode</th>
                       <th className="p-2">Nama Barang</th>
                       <th className="p-2 text-right">Harga Asli</th>
-                      <th className="p-2 text-center">Stok Awal</th>
-                      <th className="p-2 text-center">Terjual</th>
-                      <th className="p-2 text-right">Nilai Terjual</th>
-                      <th className="p-2 text-center">Sisa Stok</th>
+                     <th className="p-2 text-center">Stok Awal</th>
+                      <th className="p-2 text-center">Lunas</th>
+                      <th className="p-2 text-center">Cicil/Utang</th>
+                      <th className="p-2 text-right">Nilai Lunas</th>
+                      <th className="p-2 text-center">Stok Real</th>
+                      <th className="p-2 text-center">Sisa Stok Termasuk Cicil</th>
                       <th className="p-2 text-right">Nilai Sisa</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y">
                     {paidSummary.length === 0 ? (
                       <tr>
-                        <td colSpan="8" className="p-4 text-center text-slate-400">
+                        <td colSpan="10" className="p-4 text-center text-slate-400">
                           Belum ada produk berbayar.
                         </td>
                       </tr>
@@ -294,12 +374,20 @@ export default function Laporan() {
                           <td className="p-2 text-center font-medium text-slate-700">
                             {p.stokAwal}
                           </td>
-                          <td className="p-2 text-center font-semibold">{p.qtyTerjual}</td>
+                          <td className="p-2 text-center font-semibold text-emerald-700">
+                            {p.qtyTerjualLunas}
+                          </td>
+                          <td className="p-2 text-center font-semibold text-rose-600">
+                            {p.qtyBelumLunas}
+                          </td>
                           <td className="p-2 text-right text-amber-800 font-medium">
                             Rp {p.totalHargaAsli.toLocaleString("id-ID")}
                           </td>
                           <td className="p-2 text-center font-bold">
                             {p.stok_saat_ini || 0} {p.satuan}
+                          </td>
+                          <td className="p-2 text-center font-bold text-blue-700">
+                            {p.sisaStokTermasukCicil} {p.satuan}
                           </td>
                           <td className="p-2 text-right text-emerald-700 font-medium">
                             Rp {p.nilaiSisaStok.toLocaleString("id-ID")}
@@ -311,10 +399,10 @@ export default function Laporan() {
                 </table>
               </div>
 
-              <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 pt-2 text-xs">
-                <div className="bg-slate-50 p-3 rounded-lg border border-slate-100">
-                  <span className="text-slate-500">Total Wajib Setor</span>
-                  <p className="font-bold text-slate-900 text-sm mt-0.5">
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 pt-2 text-xs">
+                <div className="bg-amber-50 p-3 rounded-lg border border-amber-100">
+                  <span className="text-amber-800">Wajib Disetor</span>
+                  <p className="font-bold text-amber-950 text-sm mt-0.5">
                     Rp {totalWajibSetor.toLocaleString("id-ID")}
                   </p>
                 </div>
@@ -322,12 +410,6 @@ export default function Laporan() {
                   <span className="text-emerald-700">Sudah Disetor</span>
                   <p className="font-bold text-emerald-900 text-sm mt-0.5">
                     Rp {totalSudahDisetor.toLocaleString("id-ID")}
-                  </p>
-                </div>
-                <div className="bg-amber-50 p-3 rounded-lg border border-amber-100">
-                  <span className="text-amber-800">Sisa Wajib Setor</span>
-                  <p className="font-bold text-amber-950 text-sm mt-0.5">
-                    Rp {sisaSetor.toLocaleString("id-ID")}
                   </p>
                 </div>
                 <div className="bg-blue-50 p-3 rounded-lg border border-blue-100">

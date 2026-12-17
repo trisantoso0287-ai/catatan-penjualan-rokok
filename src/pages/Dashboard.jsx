@@ -34,6 +34,13 @@ const getProductImage = (product) => {
   return null;
 };
 
+const getTimestampMs = (ts) => {
+  if (!ts) return 0;
+  if (typeof ts.toMillis === "function") return ts.toMillis();
+  if (ts.seconds) return ts.seconds * 1000;
+  return 0;
+};
+
 export default function Dashboard() {
   const navigate = useNavigate();
   const { isAdmin } = useOutletContext();
@@ -64,16 +71,71 @@ export default function Dashboard() {
     };
   }, []);
 
-  // 1. Hitung Metrik Utama (mengecualikan transaksi barang keluar gratis)
-  const totalWajibSetor = sales.reduce(
-    (sum, s) => (s.is_gratis ? sum : sum + (Number(s.total_harga_asli) || 0)),
-    0
-  );
-  const totalSudahDisetor = deposits.reduce(
-    (sum, d) => sum + (Number(d.nominal) || 0),
-    0
-  );
-  const sisaWajibSetor = Math.max(0, totalWajibSetor - totalSudahDisetor);
+  // 1. Hitung Wajib Disetor (Mengikuti logika "Siap Disetor (Terjual Lunas Terbaru)" di Setoran.jsx)
+  const totalWajibSetor = useMemo(() => {
+    const hasLegacyGlobalDeposit = deposits.some(
+      (d) => !Array.isArray(d.items) || d.items.length === 0
+    );
+
+    let cutoffDate = "";
+    let cutoffCreatedMs = 0;
+    if (hasLegacyGlobalDeposit && deposits.length > 0) {
+      const sortedDeps = [...deposits].sort((a, b) => {
+        const cmp = (b.tanggal || "").localeCompare(a.tanggal || "");
+        if (cmp !== 0) return cmp;
+        return getTimestampMs(b.created_at) - getTimestampMs(a.created_at);
+      });
+      cutoffDate = sortedDeps[0].tanggal || "";
+      cutoffCreatedMs = getTimestampMs(sortedDeps[0].created_at);
+    }
+
+    const soldMap = {};
+    sales.forEach((s) => {
+      if (s.is_gratis || s.status !== "Lunas") return;
+
+      if (hasLegacyGlobalDeposit && cutoffDate) {
+        if ((s.tanggal_jual || "") < cutoffDate) return;
+        if ((s.tanggal_jual || "") === cutoffDate && cutoffCreatedMs > 0) {
+          const saleMs = getTimestampMs(s.created_at);
+          if (saleMs > 0 && saleMs <= cutoffCreatedMs) return;
+        }
+      }
+
+      (s.items || []).forEach((it) => {
+        const pid = it.product_id || it.kode;
+        if (!pid) return;
+        const prodMaster = products.find((p) => p.id === it.product_id);
+        const hargaAsli =
+          Number(it.harga_asli_locked) ||
+          Number(prodMaster?.harga_asli) ||
+          0;
+        if (hargaAsli <= 0) return;
+
+        if (!soldMap[pid]) {
+          soldMap[pid] = { harga_asli: hargaAsli, sold_qty: 0 };
+        }
+        soldMap[pid].sold_qty += Number(it.qty) || 0;
+      });
+    });
+
+    const depositedQtyMap = {};
+    if (!hasLegacyGlobalDeposit) {
+      deposits.forEach((d) => {
+        (d.items || []).forEach((it) => {
+          const pid = it.product_id || it.kode;
+          if (!pid) return;
+          depositedQtyMap[pid] =
+            (depositedQtyMap[pid] || 0) + (Number(it.qty) || 0);
+        });
+      });
+    }
+
+    return Object.entries(soldMap).reduce((sum, [pid, info]) => {
+      const alreadyDeposited = depositedQtyMap[pid] || 0;
+      const remainingQty = Math.max(0, info.sold_qty - alreadyDeposited);
+      return sum + remainingQty * info.harga_asli;
+    }, 0);
+  }, [sales, deposits, products]);
 
   const totalPiutang = sales
     .filter((s) => !s.is_gratis && s.status !== "Lunas")
@@ -123,15 +185,11 @@ export default function Dashboard() {
             className="bg-amber-50 border border-amber-200 p-4 rounded-xl cursor-pointer hover:shadow-md transition"
           >
             <div className="flex items-center justify-between text-amber-800 text-xs font-medium mb-1">
-              <span>Wajib Setor ke Toko (Harga Asli)</span>
+              <span>Wajib Disetor</span>
               <Banknote size={16} />
             </div>
             <p className="text-xl font-bold text-amber-950">
-              Rp {sisaWajibSetor.toLocaleString("id-ID")}
-            </p>
-            <p className="text-[11px] text-amber-700 mt-1">
-              Terjual: Rp {totalWajibSetor.toLocaleString("id-ID")} • Disetor: Rp{" "}
-              {totalSudahDisetor.toLocaleString("id-ID")}
+              Rp {totalWajibSetor.toLocaleString("id-ID")}
             </p>
           </div>
         )}

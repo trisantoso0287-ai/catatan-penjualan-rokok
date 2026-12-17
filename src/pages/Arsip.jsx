@@ -49,7 +49,9 @@ export default function Arsip() {
     const salesBulan = sales.filter((s) => (s.tanggal_jual || "").startsWith(periode));
     const depositsBulan = deposits.filter((d) => (d.tanggal || "").startsWith(periode));
 
-    const totalWajibSetor = salesBulan.reduce((s, x) => s + (x.total_harga_asli || 0), 0);
+    const totalWajibSetor = salesBulan
+      .filter((x) => !x.is_gratis && x.status === "Lunas")
+      .reduce((s, x) => s + (Number(x.total_harga_asli) || 0), 0);
     const totalDisetor = depositsBulan.reduce((s, x) => s + (x.nominal || 0), 0);
     const totalLaba = salesBulan.reduce((s, x) => s + (x.keuntungan_bersih || 0), 0);
     const totalNilaiStokAkhir = products.reduce(

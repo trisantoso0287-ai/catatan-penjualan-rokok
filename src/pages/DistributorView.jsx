@@ -26,7 +26,9 @@ export default function DistributorView() {
     };
   }, []);
 
-  const totalWajibSetor = sales.reduce((sum, s) => sum + (s.total_harga_asli || 0), 0);
+  const totalWajibSetor = sales
+    .filter((s) => !s.is_gratis && s.status === "Lunas")
+    .reduce((sum, s) => sum + (Number(s.total_harga_asli) || 0), 0);
   const totalSudahDisetor = deposits.reduce((sum, d) => sum + (d.nominal || 0), 0);
   const sisaSetor = Math.max(0, totalWajibSetor - totalSudahDisetor);
 
@@ -45,7 +47,7 @@ export default function DistributorView() {
 
         <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
           <div className="bg-white p-4 rounded-xl border">
-            <p className="text-xs text-slate-500">Total Wajib Setor (Harga Asli)</p>
+            <p className="text-xs text-slate-500">Total Wajib Setor (Lunas)</p>
             <p className="text-lg font-bold text-slate-800">Rp {totalWajibSetor.toLocaleString("id-ID")}</p>
           </div>
           <div className="bg-white p-4 rounded-xl border">
